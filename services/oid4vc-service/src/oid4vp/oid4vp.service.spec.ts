@@ -315,7 +315,7 @@ describe('Oid4vpService — submitResponse', () => {
           { type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1', name: 'Alice' } },
         ],
       };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       dcql.evaluate.mockReturnValue({ satisfied: true, matched: { c: { name: 'Alice' } } });
 
       const result = await service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) });
@@ -331,6 +331,39 @@ describe('Oid4vpService — submitResponse', () => {
         credentialSignatures: 'OK',
         holderBinding: 'OK',
         revocation: 'OK',
+        dcql: 'OK',
+      });
+    });
+
+    it('reports revocation NOT_CHECKED (not OK) when the policy accepted an unchecked status', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({
+        dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] },
+      });
+      const vp = {
+        type: ['VerifiablePresentation'],
+        holder: 'did:rcw:holder-1',
+        proof: { type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
+        verifiableCredential: [
+          { type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1', name: 'Alice' } },
+        ],
+      };
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', status: 'NOT_CHECKED', statusAccepted: true }] });
+      dcql.evaluate.mockReturnValue({ satisfied: true, matched: { c: { name: 'Alice' } } });
+
+      const result = await service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) });
+      expect(result).toEqual({ redirect_uri: null, status: 'ok' });
+      expect(credentials.verify).toHaveBeenCalledWith(vp, { challenge: 'nonce-1', domain: clientId });
+
+      const stored = await store.get<any>(key);
+      expect(stored.status).toBe('verified');
+      expect(stored.result.checks).toMatchObject({
+        nonce: 'OK',
+        audience: 'OK',
+        holderSignature: 'OK',
+        credentialSignatures: 'OK',
+        holderBinding: 'OK',
+        revocation: 'NOT_CHECKED',
         dcql: 'OK',
       });
     });
@@ -361,7 +394,7 @@ describe('Oid4vpService — submitResponse', () => {
         proof: {},
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       dcql.evaluate.mockReturnValue({ satisfied: false, reason: 'missing claim x' });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
@@ -379,8 +412,8 @@ describe('Oid4vpService — submitResponse', () => {
       };
       // First call = the VP's own proof (must pass to reach the embedded-VC loop); second = the embedded VC.
       credentials.verify
-        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK' }] })
-        .mockResolvedValueOnce({ checks: [{ proof: 'NOK', revoked: 'OK' }] });
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] })
+        .mockResolvedValueOnce({ checks: [{ proof: 'NOK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
         'embedded VC signature invalid',
@@ -396,11 +429,45 @@ describe('Oid4vpService — submitResponse', () => {
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify
-        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK' }] })
-        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'NOK' }] });
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] })
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'NOK', status: 'FAILED', statusAccepted: false }] });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
         'embedded VC revoked',
+      );
+    });
+
+    it('rejects when the embedded VC status was NOT_CHECKED and the policy does not accept it', async () => {
+      const service = makeService();
+      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
+      const vp = {
+        holder: 'did:rcw:holder-1',
+        proof: {},
+        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+      };
+      credentials.verify
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] })
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK', status: 'NOT_CHECKED', statusAccepted: false }] });
+      await expectForbidden(
+        service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
+        'embedded VC status could not be verified',
+      );
+    });
+
+    it('rejects when the credentials-service reply has no status at all (never assume OK)', async () => {
+      const service = makeService();
+      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
+      const vp = {
+        holder: 'did:rcw:holder-1',
+        proof: {},
+        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+      };
+      credentials.verify
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] })
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] });
+      await expectForbidden(
+        service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
+        'embedded VC status could not be verified',
       );
     });
 
@@ -412,7 +479,7 @@ describe('Oid4vpService — submitResponse', () => {
         proof: {},
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:someone-else' } }],
       };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
         'holder binding failed',
@@ -451,7 +518,7 @@ describe('Oid4vpService — submitResponse', () => {
       const service = makeService();
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vp = { holder: 'did:rcw:holder-1', proof: {}, verifiableCredential: [] };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
         'no verifiable credentials in VP',
@@ -485,7 +552,7 @@ describe('Oid4vpService — submitResponse', () => {
         .setProtectedHeader({ alg: 'ES256', kid: `${holderDid}#0` })
         .sign(privateKey);
 
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
 
       const result = await service.submitResponse({ state, vp_token: JSON.stringify({ c: [vpJwt] }) });
@@ -579,7 +646,7 @@ describe('Oid4vpService — submitResponse', () => {
       })
         .setProtectedHeader({ alg: 'ES256', kid: `${holderDid}#0` })
         .sign(privateKey);
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
 
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vpJwt] }) }),
@@ -595,7 +662,7 @@ describe('Oid4vpService — submitResponse', () => {
         dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] },
       });
       const sdJwt = `${fakeJwt({ vct: 'TestVct', sub: 'did:rcw:holder-1' })}~`;
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
 
       const result = await service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) });
@@ -624,7 +691,7 @@ describe('Oid4vpService — submitResponse', () => {
         dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] },
       });
       const sdJwt = `${fakeJwt({ vct: 'TestVct' })}~`;
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'NOK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'NOK', status: 'FAILED', statusAccepted: false }] });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) }),
         'embedded VC revoked',
@@ -724,7 +791,7 @@ describe('Oid4vpService — submitResponse', () => {
         proof: { challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
 
       const result = await service.submitResponse({
@@ -746,7 +813,7 @@ describe('Oid4vpService — submitResponse', () => {
         proof: {},
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       pex.evaluate.mockReturnValue({ satisfied: true, matched: {} });
 
       const result = await service.submitResponse({
@@ -809,7 +876,7 @@ describe('Oid4vpService — submitResponse', () => {
         proof: {},
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       pex.evaluate.mockReturnValue({ satisfied: false, reason: 'input_descriptor d1 not matched' });
       await expectForbidden(
         service.submitResponse({

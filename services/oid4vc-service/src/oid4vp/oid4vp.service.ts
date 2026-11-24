@@ -392,7 +392,7 @@ export class Oid4vpService {
       checks.nonce = 'OK';
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      checks.revocation = 'OK'; // no mdoc revocation mechanism wired yet — same default as other formats
+      checks.revocation = 'NOT_CHECKED'; // no mdoc revocation mechanism wired yet
       return {
         presented: mdocResult.documents.map((doc) => ({
           types: [],
@@ -422,13 +422,12 @@ export class Oid4vpService {
       if (vcChecks.proof !== 'OK') {
         throw new Error('SD-JWT+KB presentation invalid (signature, nonce, or audience)');
       }
-      if (vcChecks.revoked === 'NOK') throw new Error('embedded VC revoked');
+      checks.revocation = this.statusOf(verifyRes);
       checks.holderSignature = 'OK';
       checks.nonce = 'OK';
       checks.audience = 'OK';
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      checks.revocation = 'OK';
 
       // Claim reconstruction is independent of the trust check above —
       // extractCredentials() already tolerates a trailing KB-JWT segment
@@ -526,12 +525,12 @@ export class Oid4vpService {
       // presentation's nonce down into the embedded credential's own
       // signature check applies that protection at the wrong layer.
       const presented: any[] = [];
+      let revocation: 'OK' | 'NOT_CHECKED' = 'OK';
       for (const vc of embedded) {
         const verifyRes = await this.credentials.verify(vc.raw);
         const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
-        const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
         if (!proofOk) throw new Error('embedded VC signature invalid');
-        if (!notRevoked) throw new Error('embedded VC revoked');
+        if (this.statusOf(verifyRes) === 'NOT_CHECKED') revocation = 'NOT_CHECKED';
 
         // holder binding: subject id must equal the VP signer. Fail closed
         // (rather than skip) when the embedded VC carries no subject id at
@@ -551,7 +550,7 @@ export class Oid4vpService {
       }
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      checks.revocation = 'OK';
+      checks.revocation = revocation;
       return { presented, holderDid: entryHolderDid };
     }
 
@@ -585,6 +584,7 @@ export class Oid4vpService {
     if (!embedded.length) throw new Error('no verifiable credentials in VP');
 
     const presented: any[] = [];
+    let revocation: 'OK' | 'NOT_CHECKED' = 'OK';
     for (const vc of embedded) {
       // Deliberately NOT passing {challenge, domain} here — same reasoning
       // as the jwt_vc_json/ldp_vc-JWT branch above: the embedded VC's proof
@@ -592,9 +592,8 @@ export class Oid4vpService {
       // presentation's nonce existed.
       const verifyRes = await this.credentials.verify(vc.raw);
       const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
-      const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
       if (!proofOk) throw new Error('embedded VC signature invalid');
-      if (!notRevoked) throw new Error('embedded VC revoked');
+      if (this.statusOf(verifyRes) === 'NOT_CHECKED') revocation = 'NOT_CHECKED';
 
       const subjectId = vc.claims?.id || vc.claims?.sub || vc.subjectId;
       if (!subjectId || subjectId !== holderDid) {
@@ -604,8 +603,19 @@ export class Oid4vpService {
     }
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
-    checks.revocation = 'OK';
+    checks.revocation = revocation;
     return { presented, holderDid };
+  }
+
+  // Gate on the credentials-service status result: FAILED means revoked, and
+  // anything not OK that the verification policy does not accept is rejected.
+  // Returns what to report in checks.revocation (never a silent 'OK').
+  private statusOf(verifyRes: any): 'OK' | 'NOT_CHECKED' {
+    const c = verifyRes?.checks?.[0] ?? {};
+    if (c.status === 'FAILED' || c.revoked === 'NOK') throw new Error('embedded VC revoked');
+    if (c.status === 'OK') return 'OK';
+    if (c.status === 'NOT_CHECKED' && c.statusAccepted === true) return 'NOT_CHECKED';
+    throw new Error('embedded VC status could not be verified');
   }
 
   // PEX's vp_token wire shape differs from DCQL's: with exactly one

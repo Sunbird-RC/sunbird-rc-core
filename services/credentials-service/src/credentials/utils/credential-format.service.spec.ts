@@ -471,3 +471,157 @@ describe('CredentialFormatService — signSdJwtVc disclosable & vct', () => {
     expect(payload.vct).toBe('VerifiableCredential');
   });
 });
+
+describe('CredentialFormatService — SD-JWT VC status.status_list (IETF Token Status List)', () => {
+  let signSdJwt: jest.Mock;
+  let service: CredentialFormatService;
+  const credential = (over: any = {}) => ({
+    id: 'urn:uuid:c1',
+    type: ['VerifiableCredential', 'Age'],
+    issuer: { id: 'did:rcw:issuer-1' },
+    issuanceDate: '2026-07-28T07:30:12.000Z',
+    credentialSubject: { id: 'did:key:holder', birthdate: '1990-01-01' },
+    ...over,
+  });
+  const sign = (cred: any, opts: any = {}) => (service as any).signSdJwtVc(cred, { id: 'did:rcw:issuer-1' }, opts);
+  const payloadOf = () => signSdJwt.mock.calls[0][1];
+  const disclosableOf = () => signSdJwt.mock.calls[0][2];
+
+  beforeEach(() => {
+    process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
+    signSdJwt = jest.fn().mockResolvedValue('a.b.c~');
+    service = new CredentialFormatService({ signSdJwt } as any);
+  });
+  afterEach(() => {
+    delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
+    delete process.env.CREDENTIAL_SERVICE_BASE_URL;
+  });
+
+  it('carries status.status_list = { idx, uri } with the token URL of the allocated list', async () => {
+    await sign(credential(), { statusList: { listId: 'did:rcw:list-7', index: 4172 } });
+    expect(payloadOf().status).toEqual({
+      status_list: { idx: 4172, uri: 'https://issuer.example/credentials/status-list/did:rcw:list-7/token' },
+    });
+  });
+
+  it('is plaintext, never selectively disclosable', async () => {
+    await sign(credential(), { statusList: { listId: 'did:rcw:list-7', index: 1 } });
+    expect(disclosableOf()).not.toContain('status');
+    expect(payloadOf().status).toBeDefined();
+  });
+
+  it('uses the internal list id, not the (possibly URL) address inside the W3C entry', async () => {
+    const cred = credential({ credentialStatus: { statusListCredential: 'https://x.example/l/did%3Arcw%3Alist-7', statusListIndex: '9' } });
+    await sign(cred, { statusList: { listId: 'did:rcw:list-7', index: 9 } });
+    expect(payloadOf().status.status_list.uri).toBe('https://issuer.example/credentials/status-list/did:rcw:list-7/token');
+  });
+
+  it('a subject claim called "status" is refused when a status reference is being added (it would replace it)', async () => {
+    const cred = credential({ credentialSubject: { id: 'did:key:holder', status: 'enrolled' } });
+    await expect(sign(cred, { statusList: { listId: 'did:rcw:list-7', index: 2 } })).rejects.toThrow(
+      'reserved claim name(s) for an SD-JWT VC: status'
+    );
+    expect(signSdJwt).not.toHaveBeenCalled();
+  });
+
+  it('a subject field called "status" is fine when no status reference is added', async () => {
+    const cred = credential({ credentialSubject: { id: 'did:key:holder', status: 'enrolled' } });
+    await sign(cred);
+    expect(payloadOf().status).toBe('enrolled');
+  });
+
+  it.each(['iss', 'jti', 'vct', 'iat', '_sd', 'cnf'])('a subject claim called %s cannot replace the issuer\'s own claim', async (name) => {
+    const cred = credential({ credentialSubject: { id: 'did:key:holder', [name]: 'x' } });
+    await expect(sign(cred, { holderJwk: { kty: 'EC' } })).rejects.toThrow(name);
+  });
+
+  it('a subject claim called credentialStatus is refused when a W3C status entry is present', async () => {
+    const cred = credential({
+      credentialStatus: { type: 'BitstringStatusListEntry' },
+      credentialSubject: { id: 'did:key:holder', credentialStatus: 'x' },
+    });
+    await expect(sign(cred)).rejects.toThrow('credentialStatus');
+  });
+
+  it('ordinary subject claims are untouched', async () => {
+    await sign(credential(), { statusList: { listId: 'did:rcw:l', index: 1 } });
+    expect(payloadOf().birthdate).toBe('1990-01-01');
+  });
+
+  it('falls back to the internal service address when no public URL is set', async () => {
+    delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
+    process.env.CREDENTIAL_SERVICE_BASE_URL = 'http://credential:3000';
+    await sign(credential(), { statusList: { listId: 'did:rcw:l', index: 0 } });
+    expect(payloadOf().status.status_list.uri).toBe('http://credential:3000/credentials/status-list/did:rcw:l/token');
+  });
+
+  it('idx 0 is a valid position', async () => {
+    await sign(credential(), { statusList: { listId: 'did:rcw:l', index: 0 } });
+    expect(payloadOf().status.status_list.idx).toBe(0);
+  });
+
+  it('no status claim when no list position was allocated (status feature off, or mdoc)', async () => {
+    await sign(credential());
+    expect(payloadOf().status).toBeUndefined();
+  });
+
+  it('keeps the W3C credentialStatus claim as well (SD-JWTs from before still verify)', async () => {
+    const entry = { type: 'BitstringStatusListEntry', statusListIndex: '5' };
+    await sign(credential({ credentialStatus: entry }), { statusList: { listId: 'did:rcw:l', index: 5 } });
+    expect(payloadOf().credentialStatus).toEqual(entry);
+    expect(payloadOf().status).toBeDefined();
+  });
+
+  it('a VC 2.0 shaped credential (validFrom) still gets its iat', async () => {
+    await sign(credential({ issuanceDate: undefined, validFrom: '2026-07-28T07:30:12.000Z' }));
+    expect(payloadOf().iat).toBe(Math.floor(Date.parse('2026-07-28T07:30:12.000Z') / 1000));
+  });
+});
+
+describe('CredentialFormatService — jwt_vc_json with a VC 2.0 credential', () => {
+  let signJwt: jest.Mock;
+  let service: CredentialFormatService;
+  const sign = (credential: any) => (service as any).signJwtVc(credential, { id: 'did:rcw:issuer-1' });
+  const claims = () => signJwt.mock.calls[0][1];
+  const v2 = (over: any = {}) => ({
+    '@context': ['https://www.w3.org/ns/credentials/v2'],
+    id: 'urn:uuid:c1',
+    type: ['VerifiableCredential'],
+    issuer: { id: 'did:rcw:issuer-1' },
+    validFrom: '2026-07-28T07:30:12.345Z',
+    credentialSubject: { id: 'did:key:holder' },
+    ...over,
+  });
+
+  beforeEach(() => {
+    signJwt = jest.fn().mockResolvedValue('signed.jwt.value');
+    service = new CredentialFormatService({ signJwt } as any);
+  });
+
+  it('nbf comes from validFrom and the vc keeps validFrom (not issuanceDate), in whole seconds', async () => {
+    await sign(v2());
+    expect(claims().nbf).toBe(Math.floor(Date.parse('2026-07-28T07:30:12.345Z') / 1000));
+    expect(Date.parse(claims().vc.validFrom) / 1000).toBe(claims().nbf);
+    expect(claims().vc.issuanceDate).toBeUndefined();
+  });
+
+  it('exp comes from validUntil and the vc keeps validUntil', async () => {
+    await sign(v2({ validUntil: '2031-01-01T00:00:00.500Z' }));
+    expect(claims().exp).toBe(Math.floor(Date.parse('2031-01-01T00:00:00.500Z') / 1000));
+    expect(Date.parse(claims().vc.validUntil) / 1000).toBe(claims().exp);
+    expect(claims().vc.expirationDate).toBeUndefined();
+  });
+
+  it('no exp when there is no validUntil', async () => {
+    await sign(v2());
+    expect(claims().exp).toBeUndefined();
+  });
+
+  it('VC 1.1 credentials are unchanged: issuanceDate / expirationDate', async () => {
+    await sign({ id: 'x', type: ['VerifiableCredential'], issuer: { id: 'did:i' }, issuanceDate: '2026-07-28T07:30:12.345Z', expirationDate: '2031-01-01T00:00:00.000Z', credentialSubject: { id: 'did:s' } });
+    expect(claims().vc.issuanceDate).toBeDefined();
+    expect(claims().vc.expirationDate).toBeDefined();
+    expect(claims().vc.validFrom).toBeUndefined();
+  });
+});
+

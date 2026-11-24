@@ -24,6 +24,14 @@ import { GetCredentialByIdResponseDTO } from './dto/getCredentialById.dto';
 import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { VerifyCredentialDTO } from './dto/verify-credential.dto';
 
+// If-None-Match may carry several tags and weak (W/) prefixes.
+const etagMatches = (etag: string, header?: string | string[]) =>
+  !!header &&
+  String(header)
+    .split(',')
+    .map((v) => v.trim().replace(/^W\//, ''))
+    .some((v) => v === etag || v === '*');
+
 @Controller('credentials')
 export class CredentialsController {
   constructor(private readonly credentialsService: CredentialsService) {}
@@ -129,22 +137,33 @@ export class CredentialsController {
     );
   }
 
+  // Status lists are public: no login, cacheable (Cache-Control from the list's
+  // ttl, ETag so verifiers can revalidate with If-None-Match), and nothing here
+  // records who fetches them. Do not add per-request logging to these two routes.
   @Get('status-list/:id')
-  @ApiResponse({ description: 'Returns the signed StatusList/RevocationList2020 credential' })
-  getStatusListCredential(@Param('id') id: string) {
-    return this.credentialsService.getStatusListCredential(id);
+  @ApiResponse({
+    description:
+      'Returns the signed status list credential (W3C Bitstring Status List; older lists are RevocationList2020). Public and cacheable.',
+  })
+  async getStatusListCredential(@Param('id') id: string, @Res() res: Response, @Req() req?: Request) {
+    const { signed, etag, ttlSeconds } = await this.credentialsService.getStatusListCredentialWithMeta(id);
+    res.header('ETag', etag).header('Cache-Control', `max-age=${ttlSeconds}`);
+    if (etagMatches(etag, req?.headers?.['if-none-match'])) return res.status(304).send();
+    return res.send(signed);
   }
 
   @Get('status-list/:id/token')
   @ApiResponse({
     description:
-      'Returns the IETF Token Status List for the given status list as an issuer-signed statuslist+jwt, generated on each request',
+      'Returns the IETF Token Status List for the given status list as an issuer-signed statuslist+jwt. A signed token is reused until the list changes or its ttl passes. Public and cacheable.',
   })
-  async getStatusListToken(@Param('id') id: string, @Res() res: Response) {
-    const { token, ttl } = await this.credentialsService.getStatusListToken(id);
+  async getStatusListToken(@Param('id') id: string, @Res() res: Response, @Req() req?: Request) {
+    const { token, ttl, etag } = await this.credentialsService.getStatusListToken(id);
     res
       .header('Content-Type', 'application/statuslist+jwt')
+      .header('ETag', etag)
       .header('Cache-Control', `max-age=${ttl}`);
+    if (etagMatches(etag, req?.headers?.['if-none-match'])) return res.status(304).send();
     return res.send(token);
   }
 

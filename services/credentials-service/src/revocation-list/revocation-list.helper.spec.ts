@@ -70,6 +70,86 @@ describe('RevocationList', () => {
       expect(decoded.isRevoked(999)).toBe(false);
     });
   });
+
+  describe('multibase encoding (Bitstring Status List)', () => {
+    it('encodeMultibase is "u" + the legacy encoding, and both decode to the same bits', async () => {
+      const list = new RevocationList({ length: 1000 });
+      list.setRevoked(7, true);
+      const legacy = await list.encode();
+      const multibase = await list.encodeMultibase();
+      expect(multibase).toBe('u' + legacy);
+      expect(multibase.startsWith('uH4sI')).toBe(true); // 'u' + gzip magic
+      for (const encodedList of [legacy, multibase]) {
+        const decoded = await RevocationList.decode({ encodedList });
+        expect(decoded.isRevoked(7)).toBe(true);
+        expect(decoded.isRevoked(8)).toBe(false);
+        expect(decoded.length).toBe(1000 + (8 - (1000 % 8)) % 8);
+      }
+    });
+
+    it('a gzip stream never starts with the multibase label, so the first character is enough to tell the formats apart', async () => {
+      for (const length of [8, 1000, 131072]) {
+        const legacy = await new RevocationList({ length }).encode();
+        expect(legacy.startsWith('u')).toBe(false);
+      }
+    });
+
+    it('a value with another multibase label is not decodable (the caller treats it as an unreadable list)', async () => {
+      const legacy = await new RevocationList({ length: 64 }).encode();
+      await expect(RevocationList.decode({ encodedList: 'z' + legacy })).rejects.toThrow();
+    });
+  });
+
+  describe('IETF Token Status List encoding (encodeStatusList)', () => {
+    const bytesOf = (lst: string) => Array.from(inflateSync(Buffer.from(lst, 'base64url')));
+
+    it('packs the least significant bit first: index 0 is 0x01, index 7 is 0x80, index 8 starts the second byte', () => {
+      const list = new RevocationList({ length: 16 });
+      list.setRevoked(0, true);
+      list.setRevoked(7, true);
+      list.setRevoked(8, true);
+      expect(bytesOf(list.encodeStatusList())).toEqual([0x81, 0x01]);
+      // the W3C encoding of the same bits is the other way round: index 0 is the left-most bit
+      const w3c = new RevocationList({ length: 16 });
+      w3c.setRevoked(0, true);
+      expect(Array.from(w3c['bitstring'].bits)).toEqual([0x80, 0x00]);
+    });
+
+    it('matches the example in the IETF draft (1 bit per entry, statuses 1,0,0,1,1,1,0,1,1,1,0,0,0,1,0,1)', () => {
+      // the draft's own lst value; deflate output differs between compressors, so compare the decoded bytes
+      expect(bytesOf('eNrbuRgAAhcBXQ')).toEqual([0xb9, 0xa3]);
+      const list = new RevocationList({ length: 16 });
+      [1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1].forEach((v, i) => list.setRevoked(i, v === 1));
+      expect(bytesOf(list.encodeStatusList())).toEqual([0xb9, 0xa3]);
+    });
+
+    it('round trips: reading the encoded bytes LSB-first gives back every bit of a large list', () => {
+      const list = new RevocationList({ length: 131072 });
+      const set = [0, 1, 7, 8, 100, 4097, 65535, 131071];
+      set.forEach((i) => list.setRevoked(i, true));
+      const bytes = bytesOf(list.encodeStatusList());
+      expect(bytes.length).toBe(131072 / 8);
+      for (let i = 0; i < 131072; i++) {
+        const bit = (bytes[i >> 3] >> (i & 7)) & 1;
+        expect(bit === 1).toBe(set.includes(i));
+      }
+    });
+
+    it('is base64url without padding and zlib (not gzip) compressed', () => {
+      const lst = new RevocationList({ length: 64 }).encodeStatusList();
+      expect(lst).not.toMatch(/[+/=]/);
+      const raw = Buffer.from(lst, 'base64url');
+      expect(raw[0]).toBe(0x78); // zlib header, not the gzip 1f 8b
+    });
+
+    it('does not change the stored list', () => {
+      const list = new RevocationList({ length: 16 });
+      list.setRevoked(3, true);
+      list.encodeStatusList();
+      expect(list.isRevoked(3)).toBe(true);
+      expect(list.isRevoked(4)).toBe(false);
+    });
+  });
 });
 
 // The IETF Token Status List encoding (draft-ietf-oauth-status-list) reads

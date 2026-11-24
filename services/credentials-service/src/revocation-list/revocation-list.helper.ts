@@ -2,6 +2,9 @@
 import { Bitstring } from '@techsavvyash/bitstring';
 import { gzipSync, gunzipSync, deflateSync } from 'zlib';
 
+// Multibase label for base64url without padding (what Bitstring Status List uses).
+const MULTIBASE_BASE64URL = 'u';
+
 type BitstringConstructorParam = {
   length?: number;
   buffer?: Uint8Array;
@@ -27,6 +30,10 @@ export class RevocationList {
     return this.bitstring.get(index);
   }
 
+  get length(): number {
+    return this.bitstring.length;
+  }
+
   async encode() {
     return gzipSync(Buffer.from(this.bitstring.bits)).toString('base64url');
   }
@@ -49,10 +56,16 @@ export class RevocationList {
     return deflateSync(Buffer.from(bytes)).toString('base64url');
   }
 
+  // Bitstring Status List: multibase base64url ('u' prefix) of the gzipped bits.
+  async encodeMultibase() {
+    return MULTIBASE_BASE64URL + (await this.encode());
+  }
+
+  // Accepts both formats. The legacy encoding is a bare gzip stream, which
+  // always begins 'H', so a leading 'u' can only be the multibase label.
   static async decode({ encodedList }) {
-    const buffer = new Uint8Array(
-      gunzipSync(Buffer.from(encodedList, 'base64url'))
-    );
+    const raw = encodedList.startsWith(MULTIBASE_BASE64URL) ? encodedList.slice(1) : encodedList;
+    const buffer = new Uint8Array(gunzipSync(Buffer.from(raw, 'base64url')));
     return new RevocationList({ buffer });
   }
 }

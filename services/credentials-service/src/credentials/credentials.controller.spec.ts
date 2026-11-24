@@ -30,6 +30,7 @@ describe('CredentialsController', () => {
             verifyCredential: jest.fn(),
             getRevocationList: jest.fn(),
             getStatusListCredential: jest.fn(),
+            getStatusListCredentialWithMeta: jest.fn(),
             getStatusListToken: jest.fn(),
           },
         },
@@ -201,14 +202,77 @@ describe('CredentialsController', () => {
     });
   });
 
-  describe('getStatusListCredential', () => {
-    it('should return a status list credential', async () => {
-      const expectedResult = { id: 'list-1', proof: {} };
-      jest.spyOn(service, 'getStatusListCredential').mockResolvedValue(expectedResult as any);
+  // A reply double with the few methods the controller uses; records headers and status.
+  const makeRes = () => {
+    const res: any = { headers: {}, statusCode: 200, body: undefined };
+    res.header = jest.fn((k: string, v: string) => ((res.headers[k] = v), res));
+    res.status = jest.fn((c: number) => ((res.statusCode = c), res));
+    res.send = jest.fn((b?: any) => ((res.body = b), res));
+    return res;
+  };
 
-      const result = await controller.getStatusListCredential('list-1');
-      expect(result).toBe(expectedResult);
-      expect(service.getStatusListCredential).toHaveBeenCalledWith('list-1');
+  describe('getStatusListCredential (public, cacheable)', () => {
+    const list = { id: 'list-1', proof: {} };
+    const meta = { signed: list, etag: '"abc"', ttlSeconds: 300 };
+
+    it('returns the list with Cache-Control from the ttl and an ETag', async () => {
+      jest.spyOn(service, 'getStatusListCredentialWithMeta').mockResolvedValue(meta as any);
+      const res = makeRes();
+      await controller.getStatusListCredential('list-1', res, { headers: {} } as Request);
+      expect(service.getStatusListCredentialWithMeta).toHaveBeenCalledWith('list-1');
+      expect(res.headers).toMatchObject({ ETag: '"abc"', 'Cache-Control': 'max-age=300' });
+      expect(res.body).toBe(list);
+      expect(res.statusCode).toBe(200);
+    });
+
+    it('answers 304 with no body when If-None-Match matches (also weak and multi-valued forms)', async () => {
+      jest.spyOn(service, 'getStatusListCredentialWithMeta').mockResolvedValue(meta as any);
+      for (const header of ['"abc"', 'W/"abc"', '"x", "abc"', '*']) {
+        const res = makeRes();
+        await controller.getStatusListCredential('list-1', res, { headers: { 'if-none-match': header } } as any);
+        expect(res.statusCode).toBe(304);
+        expect(res.body).toBeUndefined();
+      }
+    });
+
+    it('sends the full list when If-None-Match is a different version', async () => {
+      jest.spyOn(service, 'getStatusListCredentialWithMeta').mockResolvedValue(meta as any);
+      const res = makeRes();
+      await controller.getStatusListCredential('list-1', res, { headers: { 'if-none-match': '"old"' } } as any);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toBe(list);
+    });
+
+    it('sets no cookie or other per-caller header (nothing identifies who fetched)', async () => {
+      jest.spyOn(service, 'getStatusListCredentialWithMeta').mockResolvedValue(meta as any);
+      const res = makeRes();
+      await controller.getStatusListCredential('list-1', res, { headers: { cookie: 'a=b', authorization: 'x' } } as any);
+      expect(Object.keys(res.headers).sort()).toEqual(['Cache-Control', 'ETag']);
+    });
+  });
+
+  describe('getStatusListToken (IETF Token Status List)', () => {
+    const meta = { token: 'a.b.c', ttl: 300, etag: '"t1"' };
+
+    it('returns the signed token as application/statuslist+jwt with Cache-Control and ETag', async () => {
+      jest.spyOn(service, 'getStatusListToken').mockResolvedValue(meta as any);
+      const res = makeRes();
+      await controller.getStatusListToken('list-1', res, { headers: {} } as Request);
+      expect(service.getStatusListToken).toHaveBeenCalledWith('list-1');
+      expect(res.headers).toMatchObject({
+        'Content-Type': 'application/statuslist+jwt',
+        'Cache-Control': 'max-age=300',
+        ETag: '"t1"',
+      });
+      expect(res.body).toBe('a.b.c');
+    });
+
+    it('answers 304 when the verifier already has this version', async () => {
+      jest.spyOn(service, 'getStatusListToken').mockResolvedValue(meta as any);
+      const res = makeRes();
+      await controller.getStatusListToken('list-1', res, { headers: { 'if-none-match': '"t1"' } } as any);
+      expect(res.statusCode).toBe(304);
+      expect(res.body).toBeUndefined();
     });
   });
 

@@ -35,6 +35,7 @@ model VerifiableCredentials {
   enveloped         String?
   statusListIndex   Int?
   statusListCredential String?
+  statusListSynced  Boolean   @default(true)
   created_at        DateTime  @default(now())
   updated_at        DateTime? @default(now())
   createdBy         String?
@@ -47,4 +48,13 @@ model RevocationLists {
   latestRevocationListId String
   lastCredentialIdx      Int
   allRevocationLists     String[]
+  latestListFormat       String   @default("RevocationList2020")
+  latestListLength       Int      @default(100000)
+}
+
+model StatusListAllocations {
+  listId String
+  idx    Int
+
+  @@id([listId, idx])
 }

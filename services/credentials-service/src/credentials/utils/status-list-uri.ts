@@ -1,21 +1,39 @@
-// Single source for the IETF Token Status List token URL of a status list
-// (draft-ietf-oauth-status-list). The SD-JWT `status.status_list.uri` claim
-// points here, and the token endpoint uses the same URL as the token's
-// `sub`, so the two can never drift apart.
-//
-// The list id is the status list credential's id (a did:rcw:... DID). It
-// cannot itself be the claim's uri: it is not an HTTPS URL and resolves to
-// the W3C RevocationList2020 credential, which Token Status List verifiers
-// cannot parse — hence this HTTPS token endpoint.
-//
-// The base URL must be reachable by external verifiers, so it prefers
-// CREDENTIAL_SERVICE_PUBLIC_URL — the service's public HTTPS base URL.
-// CREDENTIAL_SERVICE_BASE_URL is only a fallback: in the Docker deployment
-// it is the in-network address (http://credential:3000), which verifiers
-// outside the deployment cannot resolve or reach.
+// Public addresses of status lists. One place, so a credential's entry, the
+// list's own id and the token's `sub` can never drift apart.
+
+const trimSlash = (s: string) => s.replace(/\/+$/, '');
+
+// Public base URL of this service, reachable by external verifiers.
+// CREDENTIAL_SERVICE_BASE_URL is only a fallback: in the Docker deployment it
+// is the internal address (http://credential:3000).
+export function publicServiceUrl(): string {
+  return trimSlash(
+    process.env.CREDENTIAL_SERVICE_PUBLIC_URL || process.env.CREDENTIAL_SERVICE_BASE_URL || ''
+  );
+}
+
+// Where W3C status list credentials are published. STATUS_LIST_BASE_URL wins;
+// otherwise it is derived from the public service URL. Empty when neither is
+// set (entries then carry the list id and only this service can resolve them).
+export function statusListBaseUrl(): string {
+  const explicit = trimSlash(process.env.STATUS_LIST_BASE_URL || '');
+  if (explicit) return explicit;
+  const base = process.env.CREDENTIAL_SERVICE_PUBLIC_URL ? publicServiceUrl() : '';
+  return base ? `${base}/credentials/status-list` : '';
+}
+
+// IETF Token Status List token URL of a list (draft-ietf-oauth-status-list).
+// SD-JWT `status.status_list.uri` points here, and the token uses the same URL
+// as its `sub`.
 export function statusListTokenUri(statusListCredential: string): string {
-  const baseUrl =
-    process.env.CREDENTIAL_SERVICE_PUBLIC_URL ||
-    process.env.CREDENTIAL_SERVICE_BASE_URL;
-  return `${baseUrl}/credentials/status-list/${statusListCredential}/token`;
+  return `${publicServiceUrl()}/credentials/status-list/${statusListCredential}/token`;
+}
+
+// Inverse of statusListTokenUri: the local list id, or null for any other address.
+export function listIdFromTokenUri(uri: string): string | null {
+  const base = publicServiceUrl();
+  const prefix = `${base}/credentials/status-list/`;
+  if (!base || !uri.startsWith(prefix) || !uri.endsWith('/token')) return null;
+  const id = uri.slice(prefix.length, -'/token'.length);
+  return id ? decodeURIComponent(id) : null;
 }

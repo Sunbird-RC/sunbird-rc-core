@@ -396,7 +396,8 @@ Per-schema OID4VCI opt-in is set via the schema payload's `oid4vciConfig`:
 |---|---|
 | `DATABASE_URL` | dedicated DB |
 | `IDENTITY_BASE_URL` / `SCHEMA_BASE_URL` | dependency URLs |
-| `STATUS_LIST_ENABLED` | turns on `credentialStatus`/revocation-list checks — recommended `true` in production so OID4VP's `revocation` check means something |
+| `STATUS_LIST_ENABLED` | turns on `credentialStatus`/revocation-list checks — recommended `true` in production. With it off, a credential that declares a status is reported `NOT_CHECKED` and rejected |
+| `ALLOW_UNCHECKED_STATUS` | credentials-service. Default `false`: a declared status that could not be checked (`NOT_CHECKED`) is rejected. `true` accepts it but still reports `NOT_CHECKED`. Credentials with no status entry, and mdoc, are always accepted with a warning |
 
 ### 4.5 Java registry (optional — only if wiring automatic offers)
 
@@ -633,7 +634,7 @@ holder's `did:jwk:...`, proving holder binding.
 curl -s -X POST http://localhost:3000/credentials/verify \
   -H "Content-Type: application/json" \
   -d '{"verifiableCredential":"<the credential string from step 4>"}'
-# {"checks":[{"expired":"OK","proof":"OK"}]}
+# {"verified":true,"checks":[{"status":"NOT_CHECKED","statusAccepted":true,"statusDetails":[...],"expired":"OK","proof":"OK"}],"warnings":["status not checked: NO_STATUS_ENTRY"]}
 ```
 
 ### 6.5 Full OID4VP verifier flow
@@ -693,7 +694,7 @@ curl -s http://localhost:3400/vp/status/<transaction_id>
 | Format not enabled for that schema | `400 {"message":"Format 'X' not supported for this credential"}` |
 | Unknown/expired offer id | `404 {"message":"Offer not found or expired"}` |
 | Unsupported `grant_type` | `400 {"message":"unsupported_grant_type"}` |
-| Tampered credential on verify | `200 {"checks":[{"expired":"OK","proof":"NOK"}]}` |
+| Tampered credential on verify | `200 {"verified":false,"checks":[{"expired":"OK","proof":"NOK",...}]}` |
 | VP with unknown/bogus `state` | `400 {"message":"unknown or expired state"}` |
 | VP missing `state` | `400 {"message":"missing state"}` |
 | Unknown VP transaction | `404 {"message":"VP transaction not found"}` |

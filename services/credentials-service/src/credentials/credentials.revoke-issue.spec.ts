@@ -1,0 +1,204 @@
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
+import { CredentialsService } from './credentials.service';
+
+// Revoke and issue behaviour around the status list, with every dependency mocked.
+// The constructor kicks off async library imports; wait for them before Jest tears down.
+const services: CredentialsService[] = [];
+afterAll(async () => {
+  await Promise.all(services.map((s) => s.init()));
+});
+
+const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) => {
+  Object.assign(process.env, env);
+  const prisma = {
+    verifiableCredentials: {
+      update: jest.fn().mockResolvedValue({
+        id: 'c1',
+        issuer: 'did:i',
+        statusListCredential: 'list-1',
+        statusListIndex: 7,
+      }),
+      create: jest.fn(),
+    },
+  };
+  const statusList = {
+    applyPendingRevocations: jest.fn().mockResolvedValue(1),
+    allocateIndex: jest.fn(),
+    buildCredentialStatus: jest.fn(),
+  };
+  const schemaUtils = {
+    getCredentialSchema: jest.fn().mockResolvedValue({ schema: {} }),
+    verifyCredentialSubject: jest.fn().mockResolvedValue({ valid: true }),
+  };
+  const identity = { generateDID: jest.fn().mockResolvedValue([{ id: 'did:cred' }]) };
+  const formatService = { signInFormat: jest.fn() };
+  const service = new CredentialsService(
+    prisma as any,
+    identity as any,
+    {} as any,
+    schemaUtils as any,
+    formatService as any,
+    statusList as any
+  );
+  services.push(service);
+  return { service, prisma, statusList, formatService };
+};
+
+describe('CredentialsService.deleteCredential', () => {
+  afterEach(() => delete process.env.STATUS_LIST_ENABLED);
+
+  it('marks the credential REVOKED and pending (statusListSynced=false), then applies it to its list', async () => {
+    const { service, prisma, statusList } = build();
+    await service.deleteCredential('c1');
+    expect(prisma.verifiableCredentials.update).toHaveBeenCalledWith({
+      where: { id: 'c1' },
+      data: { status: 'REVOKED', statusListSynced: false, updated_at: expect.any(Date) },
+    });
+    expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
+  });
+
+  it('still succeeds when the list update fails: the DB revocation stands and stays pending for the worker', async () => {
+    const { service, statusList } = build();
+    statusList.applyPendingRevocations.mockRejectedValue(new Error('identity down'));
+    await expect(service.deleteCredential('c1')).resolves.toMatchObject({ id: 'c1' });
+  });
+
+  it('does not touch the list when the feature is off (revocation stays pending in the DB)', async () => {
+    const { service, statusList } = build({ STATUS_LIST_ENABLED: 'false' });
+    await service.deleteCredential('c1');
+    expect(statusList.applyPendingRevocations).not.toHaveBeenCalled();
+  });
+});
+
+describe('CredentialsService.issueCredential', () => {
+  afterEach(() => delete process.env.STATUS_LIST_ENABLED);
+  const request = () =>
+    ({
+      credential: { '@context': ['https://www.w3.org/2018/credentials/v1'], issuer: 'did:i', credentialSubject: { id: 'did:s' } },
+      credentialSchemaId: 's',
+      credentialSchemaVersion: '1.0.0',
+    } as any);
+
+  it('refuses to issue (and signs nothing) when a status index cannot be allocated', async () => {
+    const { service, statusList, formatService, prisma } = build();
+    statusList.allocateIndex.mockRejectedValue(new Error('db down'));
+    await expect(service.issueCredential(request())).rejects.toThrow(InternalServerErrorException);
+    expect(formatService.signInFormat).not.toHaveBeenCalled();
+    expect(prisma.verifiableCredentials.create).not.toHaveBeenCalled();
+  });
+
+  describe('errors from signing', () => {
+    it('a request the signer refuses (400) is returned as 400, not turned into a 500', async () => {
+      const { service, statusList, formatService } = build();
+      statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });
+      statusList.buildCredentialStatus.mockReturnValue({ type: 'BitstringStatusListEntry' });
+      formatService.signInFormat.mockRejectedValue(new BadRequestException('reserved claim name'));
+      await expect(service.issueCredential(request())).rejects.toThrow(BadRequestException);
+    });
+
+    it('any other signing failure is still a 500', async () => {
+      const { service, statusList, formatService } = build();
+      statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });
+      statusList.buildCredentialStatus.mockReturnValue({ type: 'BitstringStatusListEntry' });
+      formatService.signInFormat.mockRejectedValue(new Error('identity down'));
+      await expect(service.issueCredential(request())).rejects.toThrow(InternalServerErrorException);
+    });
+  });
+
+  describe('embedding the status entry', () => {
+    const V1 = 'https://www.w3.org/2018/credentials/v1';
+    const V2 = 'https://www.w3.org/ns/credentials/v2';
+    const run = async (credential: any, format?: string) => {
+      const b = build();
+      b.statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });
+      b.statusList.buildCredentialStatus.mockReturnValue({ type: 'BitstringStatusListEntry', statusListIndex: '3' });
+      b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      b.prisma.verifiableCredentials.create.mockResolvedValue({
+        credential_schema: 's', updated_at: new Date(), tags: [], signed: {},
+      });
+      const req = request();
+      req.credential = { ...req.credential, ...credential };
+      if (format) req.format = format;
+      await b.service.issueCredential(req);
+      const [signedInput, , , opts] = b.formatService.signInFormat.mock.calls[0];
+      return { b, signedInput, opts };
+    };
+    const v11 = () => ({
+      '@context': [V1, 'https://example.org/contexts/edu/v1'],
+      issuanceDate: '2026-01-01T00:00:00Z',
+      expirationDate: '2030-01-01T00:00:00Z',
+    });
+
+    it('JSON-LD VC 1.1 with a status entry is issued as VC 2.0: 2.0 context, validFrom / validUntil', async () => {
+      const { signedInput, b } = await run(v11());
+      expect(signedInput['@context']).toEqual([V2, 'https://example.org/contexts/edu/v1']); // other contexts kept, in place
+      expect(signedInput.validFrom).toBe('2026-01-01T00:00:00Z');
+      expect(signedInput.validUntil).toBe('2030-01-01T00:00:00Z');
+      expect(signedInput.issuanceDate).toBeUndefined();
+      expect(signedInput.expirationDate).toBeUndefined();
+      expect(signedInput.credentialStatus).toEqual({ type: 'BitstringStatusListEntry', statusListIndex: '3' });
+      // the DB keeps the internal list id and index, which revocation uses, and the start date
+      expect(b.prisma.verifiableCredentials.create.mock.calls[0][0].data).toMatchObject({
+        statusListCredential: 'list-1',
+        statusListIndex: 3,
+        issuanceDate: '2026-01-01T00:00:00Z',
+        expirationDate: '2030-01-01T00:00:00Z',
+      });
+    });
+
+    it('JWT VC is upgraded the same way', async () => {
+      const { signedInput } = await run(v11(), 'jwt_vc_json');
+      expect(signedInput['@context'][0]).toBe(V2);
+      expect(signedInput.validFrom).toBe('2026-01-01T00:00:00Z');
+      expect(signedInput.issuanceDate).toBeUndefined();
+    });
+
+    it('a credential with no 1.1 context gets the 2.0 context first', async () => {
+      const { signedInput } = await run({ '@context': ['https://example.org/c/v1'], issuanceDate: '2026-01-01T00:00:00Z' });
+      expect(signedInput['@context']).toEqual([V2, 'https://example.org/c/v1']);
+    });
+
+    it('a credential that is already VC 2.0 is left as it is', async () => {
+      const { signedInput } = await run({ '@context': [V2], validFrom: '2026-02-02T00:00:00Z' });
+      expect(signedInput['@context']).toEqual([V2]);
+      expect(signedInput.validFrom).toBe('2026-02-02T00:00:00Z');
+    });
+
+    it('an explicit validFrom is not overwritten by issuanceDate', async () => {
+      const { signedInput } = await run({ '@context': [V1], issuanceDate: '2026-01-01T00:00:00Z', validFrom: '2026-03-03T00:00:00Z' });
+      expect(signedInput.validFrom).toBe('2026-03-03T00:00:00Z');
+    });
+
+    it('SD-JWT VC keeps its data model (it uses the IETF status claim) and is told where its list entry is', async () => {
+      const { signedInput, opts } = await run(v11(), 'vc+sd-jwt');
+      expect(signedInput['@context']).toEqual([V1, 'https://example.org/contexts/edu/v1']);
+      expect(signedInput.issuanceDate).toBe('2026-01-01T00:00:00Z');
+      expect(opts.statusList).toEqual({ listId: 'list-1', index: 3 });
+    });
+
+    it('mdoc has no status reference, so it takes no list position at all', async () => {
+      const b = build();
+      b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: 'mdoc' });
+      b.prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+      const req = request();
+      req.format = 'mso_mdoc';
+      await b.service.issueCredential(req);
+      expect(b.statusList.allocateIndex).not.toHaveBeenCalled();
+      const [signedInput, , , opts] = b.formatService.signInFormat.mock.calls[0];
+      expect(signedInput.credentialStatus).toBeUndefined();
+      expect(opts.statusList).toBeUndefined();
+      expect(b.prisma.verifiableCredentials.create.mock.calls[0][0].data.statusListIndex).toBeUndefined();
+    });
+
+    it('with the status feature off nothing is allocated and the credential is untouched', async () => {
+      const b = build({ STATUS_LIST_ENABLED: 'false' });
+      b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      b.prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+      const req = request();
+      req.credential['@context'] = [V1];
+      await b.service.issueCredential(req);
+      expect(b.statusList.allocateIndex).not.toHaveBeenCalled();
+      expect(b.formatService.signInFormat.mock.calls[0][0]['@context']).toEqual([V1]);
+    });
+  });
+});

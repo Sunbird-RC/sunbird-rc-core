@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { IdentityUtilsService } from './identity.utils.service';
 import { statusListTokenUri } from './status-list-uri';
 import { CredentialPayload, IssuerType, W3CCredential } from 'vc.types';
@@ -34,6 +34,8 @@ export class CredentialFormatService {
       docType?: string;
       namespaces?: Record<string, Record<string, any>>;
       vct?: string;
+      // the status list position allocated to this credential, if any
+      statusList?: { listId: string; index: number };
     } = {}
   ): Promise<SignResult> {
     switch (format) {
@@ -69,16 +71,16 @@ export class CredentialFormatService {
     // JWT's `nbf` and the embedded `vc.issuanceDate`. Embed whole-second
     // dates in the `vc` claim so the two representations are equal by
     // construction.
-    const nbf = this.toEpoch(credInReq.issuanceDate);
-    const exp = credInReq.expirationDate
-      ? this.toEpoch(credInReq.expirationDate)
-      : undefined;
+    const v2 = credInReq.issuanceDate === undefined && (credInReq as any).validFrom !== undefined;
+    const nbf = this.toEpoch(credInReq.issuanceDate ?? (credInReq as any).validFrom);
+    const until = credInReq.expirationDate ?? (credInReq as any).validUntil;
+    const exp = until ? this.toEpoch(until) : undefined;
+    const startIso = new Date(nbf * 1000).toISOString();
+    const endIso = exp !== undefined ? new Date(exp * 1000).toISOString() : undefined;
     const vc = {
       ...credInReq,
-      issuanceDate: new Date(nbf * 1000).toISOString(),
-      ...(exp !== undefined
-        ? { expirationDate: new Date(exp * 1000).toISOString() }
-        : {}),
+      ...(v2 ? { validFrom: startIso } : { issuanceDate: startIso }),
+      ...(endIso ? (v2 ? { validUntil: endIso } : { expirationDate: endIso }) : {}),
     };
     const claims = {
       iss: (issuer as any)?.id || issuer,
@@ -100,19 +102,42 @@ export class CredentialFormatService {
       holderJwk?: Record<string, any>;
       holderKid?: string;
       vct?: string;
+      statusList?: { listId: string; index: number };
     }
   ): Promise<SignResult> {
     const subject = (credInReq.credentialSubject || {}) as Record<string, any>;
     // Flatten subject claims to top level for SD-JWT selective disclosure.
     const disclosable =
       opts.disclosable ?? Object.keys(subject).filter((k) => k !== 'id');
-    const statusListClaim = this.sdJwtStatusListClaim(
-      (credInReq as any).credentialStatus
-    );
+    // The allocation made by the issuer is passed in explicitly (our status entry
+    // holds a public URL, not the list id the token address needs). Without it,
+    // fall back to reading the list and index from the credentialStatus entry.
+    const statusListClaim = opts.statusList
+      ? { status_list: { idx: opts.statusList.index, uri: statusListTokenUri(opts.statusList.listId) } }
+      : this.sdJwtStatusListClaim((credInReq as any).credentialStatus);
+    // A subject claim with the same name as a claim the issuer sets (iss, jti,
+    // vct, cnf, the status references, ...) would overwrite it, because subject
+    // claims are spread into the payload. That would let data supplied for the
+    // subject replace the issuer's own claims, including where to check
+    // revocation. Refuse instead of silently overwriting either side.
+    const issuerClaimNames = [
+      'iss', 'iat', 'vct', 'jti', '_sd', '_sd_alg',
+      ...(subject.id ? ['sub'] : []),
+      ...(credInReq.expirationDate ?? (credInReq as any).validUntil ? ['exp'] : []),
+      ...(credInReq.credentialStatus ? ['credentialStatus'] : []),
+      ...(statusListClaim ? ['status'] : []),
+      ...(opts.holderKid || opts.holderJwk ? ['cnf'] : []),
+    ];
+    const clashes = issuerClaimNames.filter((name) => Object.prototype.hasOwnProperty.call(subject, name));
+    if (clashes.length) {
+      throw new BadRequestException(
+        `credentialSubject cannot use the reserved claim name(s) for an SD-JWT VC: ${clashes.join(', ')}`
+      );
+    }
     const payload: Record<string, any> = {
       iss: (issuer as any)?.id || issuer,
       ...(subject.id ? { sub: subject.id } : {}),
-      iat: this.toEpoch(credInReq.issuanceDate),
+      iat: this.toEpoch(credInReq.issuanceDate ?? (credInReq as any).validFrom),
       ...(credInReq.expirationDate ? { exp: this.toEpoch(credInReq.expirationDate) } : {}),
       vct: opts.vct || (credInReq.type && credInReq.type[credInReq.type.length - 1]) || 'VerifiableCredential',
       jti: credInReq.id,

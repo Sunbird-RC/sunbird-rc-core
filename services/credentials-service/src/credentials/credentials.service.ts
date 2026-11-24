@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -15,6 +16,10 @@ import { IdentityUtilsService } from './utils/identity.utils.service';
 import { RenderingUtilsService } from './utils/rendering.utils.service';
 import { CredentialFormatService } from './utils/credential-format.service';
 import { StatusListService } from './utils/status-list.service';
+import { StatusDetail, StatusResult } from './dto/verify-response.dto';
+import { listIdFromTokenUri } from './utils/status-list-uri';
+import { repairSignedList } from './utils/status-list-repair';
+import { createHash } from 'crypto';
 import { CredentialFormat } from './dto/issue-credential.dto';
 import * as jsigs from 'jsonld-signatures';
 import * as jsonld from 'jsonld';
@@ -29,6 +34,11 @@ import { SignResult } from './utils/credential-format.service';
 import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { resolveSelfContainedDidToJwk } from './utils/self-contained-did.util';
 import { verifyJsonWebSignature2020 } from './utils/jws2020.util';
+
+// Reasons that mean the issuer never promised a checkable status.
+const VC_V1 = 'https://www.w3.org/2018/credentials/v1';
+const VC_V2 = 'https://www.w3.org/ns/credentials/v2';
+const NOTHING_PROMISED = ['NO_STATUS_ENTRY', 'UNSUPPORTED_FORMAT'];
 
 @Injectable()
 export class CredentialsService {
@@ -46,6 +56,19 @@ export class CredentialsService {
   // Status-list embedding is opt-in so the default ldp_vc path stays
   // byte-for-byte identical to today (regression requirement).
   private statusListEnabled = process.env.STATUS_LIST_ENABLED === 'true';
+  // Verification policy: by default a credential that declares a status
+  // mechanism we could not check is rejected. Set to 'true' to accept it
+  // (still reported as NOT_CHECKED, never as OK).
+  private allowUncheckedStatus = process.env.ALLOW_UNCHECKED_STATUS === 'true';
+  // Allowed difference between this server's clock and a credential's / status
+  // list's dates (VERIFY_CLOCK_SKEW_SECONDS, default 300).
+  private clockSkewMs = () =>
+    (process.env.VERIFY_CLOCK_SKEW_SECONDS !== undefined ? Number(process.env.VERIFY_CLOCK_SKEW_SECONDS) : 300) * 1000;
+  // Issuers, besides a credential's own issuer, trusted to publish its status list.
+  private trustedStatusIssuers = () =>
+    (process.env.STATUS_TRUSTED_ISSUERS || '').split(',').map((v) => v.trim()).filter(Boolean);
+  // A verified list stays trusted for a minute (keyed by its exact content).
+  private verifiedLists = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -201,7 +224,12 @@ export class CredentialsService {
           credential: credToVerify,
           purpose: new AssertionProofPurpose(),
           suite: [suite],
-          documentLoader: this.getDocumentLoader(did)
+          documentLoader: this.getDocumentLoader(did),
+          // The library refuses any credential with a credentialStatus unless it
+          // is given a checkStatus function. Status is evaluated separately
+          // below (evaluateStatus) and reported in `checks`, so this only lets
+          // the signature check run.
+          checkStatus: async () => ({ verified: true }),
         });
       }
       if(!results?.verified) {
@@ -212,27 +240,25 @@ export class CredentialsService {
       // challenge/domain — existing callers that omit them are unaffected.
       const replay = this.checkChallengeDomain(credToVerify?.proof, options);
 
-      // StatusList revocation check (P0.6): consult the bitstring list when the
-      // credential carries a credentialStatus and status-list mode is enabled.
-      const statusListRevoked = await this.checkStatusList(credToVerify);
-      const revoked =
-        status === VCStatus.REVOKED || statusListRevoked ? 'NOK' : 'OK';
+      // Status check (tri-state): OK / FAILED / NOT_CHECKED, see evaluateStatus.
+      const st = await this.evaluateStatus(
+        (credToVerify as any)?.credentialStatus,
+        status,
+        'NO_STATUS_ENTRY',
+        issuerId
+      );
 
       const proofOk = !!results?.verified && replay.ok;
-      return {
-        status: status,
-        checks: [
-          {
-            ...((status || statusListRevoked !== null) && { revoked }),
-            expired:
-              new Date(credToVerify.expirationDate ?? (credToVerify as any).validUntil).getTime() < Date.now()
-                ? 'NOK'
-                : 'OK', // NOK represents expired
-            proof: proofOk ? 'OK' : 'NOK',
-            ...(replay.checked && { replay: replay.ok ? 'OK' : 'NOK' }),
-          },
-        ],
-      };
+      const expired =
+        new Date(credToVerify.expirationDate ?? (credToVerify as any).validUntil).getTime() < Date.now()
+          ? 'NOK'
+          : 'OK'; // NOK represents expired
+      const validFrom = this.validFromCheck(
+        (credToVerify as any).validFrom ?? credToVerify.issuanceDate
+      );
+      return this.buildVerifyResult(status, st, proofOk, expired, validFrom, {
+        ...(replay.checked && { replay: replay.ok ? 'OK' : 'NOK' }),
+      });
     } catch (e) {
       this.logger.error('Error in verifying credentials: ', e);
       return {
@@ -258,6 +284,7 @@ export class CredentialsService {
       const isMdoc = !isSdJwt && !isJwt;
       let verified: boolean;
       let claims: any;
+      let tokenClaims: any; // the JWT's own claims (exp, nbf, iss), not the credential inside it
       let mdocDocType: string | undefined;
       if (isSdJwt) {
         const res = await this.identityUtilsService.verifySdJwt(compact, undefined, {
@@ -266,6 +293,7 @@ export class CredentialsService {
         });
         verified = res.verified;
         claims = res.claims;
+        tokenClaims = res.claims;
       } else if (isMdoc) {
         const res = await this.identityUtilsService.verifyMdoc(compact);
         verified = res.verified;
@@ -275,32 +303,43 @@ export class CredentialsService {
         const res = await this.identityUtilsService.verifyJwt(compact);
         verified = res.verified;
         claims = res.payload?.vc || res.payload;
+        tokenClaims = res.payload;
       }
 
       // mdoc has no exp/expirationDate concept at this level (validity is
       // its own validityInfo, already checked inside verifyMdoc's digest
       // pass) — treat as non-expiring here rather than misreading namespace
       // claims as JWT-shaped expiry fields.
+      // Dates may be the JWT's own claims (exp / nbf) or the credential's
+      // (validUntil / expirationDate, validFrom / issuanceDate).
+      const dateEpoch = (v: any) => (v ? new Date(v).getTime() / 1000 : undefined);
       const expEpoch = isMdoc
         ? undefined
-        : claims?.exp || (claims?.expirationDate ? new Date(claims.expirationDate).getTime() / 1000 : undefined);
+        : tokenClaims?.exp ?? dateEpoch(claims?.validUntil ?? claims?.expirationDate);
       const expired = expEpoch && expEpoch * 1000 < Date.now() ? 'NOK' : 'OK';
+      const nbfEpoch = isMdoc
+        ? undefined
+        : tokenClaims?.nbf ?? dateEpoch(claims?.validFrom ?? claims?.issuanceDate);
+      const validFrom = nbfEpoch === undefined ? 'OK' : this.validFromCheck(nbfEpoch * 1000);
 
-      const credentialStatus = claims?.credentialStatus || claims?.vc?.credentialStatus;
-      const statusListRevoked = await this.checkStatusListEntry(credentialStatus);
-      const revoked = status === VCStatus.REVOKED || statusListRevoked ? 'NOK' : 'OK';
-
-      return {
+      // Which status reference to use. SD-JWT VC carries the IETF Token Status
+      // List claim (status.status_list); credentials issued before it existed
+      // only have the W3C entry. mdoc has no status mechanism wired.
+      const tokenRef = isSdJwt ? claims?.status?.status_list : undefined;
+      const credentialStatus = isMdoc
+        ? undefined
+        : tokenRef
+        ? { type: 'TokenStatusListEntry', idx: tokenRef.idx, uri: tokenRef.uri }
+        : claims?.credentialStatus || claims?.vc?.credentialStatus;
+      const issuer = isMdoc ? undefined : tokenClaims?.iss ?? claims?.issuer?.id ?? claims?.issuer;
+      const st = await this.evaluateStatus(
+        credentialStatus,
         status,
-        checks: [
-          {
-            ...((status || statusListRevoked !== null) && { revoked }),
-            expired,
-            proof: verified ? 'OK' : 'NOK',
-          },
-        ],
-        ...(mdocDocType ? { docType: mdocDocType } : {}),
-      };
+        isMdoc ? 'UNSUPPORTED_FORMAT' : 'NO_STATUS_ENTRY',
+        issuer
+      );
+      const result = this.buildVerifyResult(status, st, !!verified, expired, validFrom);
+      return mdocDocType ? { ...result, docType: mdocDocType } : result;
     } catch (e) {
       this.logger.error('Error verifying enveloped credential: ', e);
       return { errors: [e] };
@@ -383,18 +422,150 @@ export class CredentialsService {
     return { checked: true, ok };
   }
 
-  // Returns true/false when a status can be determined, null when there is no
-  // credentialStatus to check (so the caller can omit the 'revoked' field).
-  private async checkStatusList(cred: any): Promise<boolean | null> {
-    return this.checkStatusListEntry(cred?.credentialStatus);
+  // Evaluates the status of a credential. Never returns OK unless a check
+  // actually succeeded: anything that cannot be checked is NOT_CHECKED.
+  //  - When the credential has a status entry, the list decides. The stored
+  //    state (verify-by-id) can only make the result stricter: REVOKED => FAILED.
+  //    It never turns an unchecked status into OK.
+  //  - With no status entry, the stored state IS the status (this service
+  //    records revocations itself): ISSUED => OK, REVOKED => FAILED.
+  //  - A credential that declares no status mechanism (or an mdoc) promised
+  //    nothing, so it is accepted with a warning; a declared status that we
+  //    could not check is rejected unless ALLOW_UNCHECKED_STATUS=true.
+  private async evaluateStatus(
+    credentialStatus: any,
+    dbStatus?: VCStatus,
+    noMechanismReason = 'NO_STATUS_ENTRY',
+    credentialIssuer?: string
+  ) {
+    const entries = [].concat(credentialStatus ?? []);
+    let details: StatusDetail[];
+    if (entries.length) {
+      details = await Promise.all(entries.map((e) => this.checkStatusEntry(e, credentialIssuer)));
+      if (dbStatus === VCStatus.REVOKED) details.push({ purpose: 'revocation', result: 'FAILED', reason: 'REVOKED' });
+    } else if (dbStatus === VCStatus.REVOKED) {
+      details = [{ purpose: 'revocation', result: 'FAILED', reason: 'REVOKED' }];
+    } else if (dbStatus === VCStatus.ISSUED) {
+      details = [{ purpose: 'revocation', result: 'OK', reason: 'DB_STATE' }];
+    } else {
+      details = [{ purpose: 'revocation', result: 'NOT_CHECKED', reason: noMechanismReason }];
+    }
+
+    const unchecked = details.filter((d) => d.result === 'NOT_CHECKED');
+    const status: StatusResult = details.some((d) => d.result === 'FAILED')
+      ? 'FAILED'
+      : unchecked.length
+      ? 'NOT_CHECKED'
+      : 'OK';
+    const accepted =
+      status === 'OK' ||
+      (status === 'NOT_CHECKED' &&
+        (this.allowUncheckedStatus ||
+          unchecked.every((d) => NOTHING_PROMISED.includes(d.reason))));
+    const warnings = unchecked.map((d) => `status not checked: ${d.reason}`);
+    return { status, accepted, details, warnings };
   }
 
-  private async checkStatusListEntry(credentialStatus: any): Promise<boolean | null> {
-    if (!this.statusListEnabled || !credentialStatus) return null;
-    const listId = credentialStatus.revocationListCredential;
-    const index = parseInt(credentialStatus.revocationListIndex, 10);
-    if (!listId || isNaN(index)) return null;
-    return this.statusListService.isRevoked(listId, index);
+  // Supports the W3C BitstringStatusListEntry, the IETF Token Status List
+  // reference of SD-JWT VC (status.status_list), and the legacy
+  // RevocationList2020Status of credentials issued before Bitstring lists.
+  private async checkStatusEntry(entry: any, credentialIssuer?: string): Promise<StatusDetail> {
+    const purpose = entry?.statusPurpose ?? 'revocation';
+    const notChecked = (reason: string): StatusDetail => ({ purpose, result: 'NOT_CHECKED', reason });
+    if (!this.statusListEnabled) return notChecked('STATUS_DISABLED');
+
+    let ref: any;
+    let index: number;
+    let listId: string | null;
+    if (entry?.type === 'TokenStatusListEntry') {
+      ref = entry.uri;
+      index = Number(entry.idx);
+      if (typeof ref !== 'string' || !ref || !Number.isInteger(index)) return notChecked('MALFORMED_VALUE_ERROR');
+      listId = listIdFromTokenUri(ref);
+    } else {
+      const legacy = entry?.type === 'RevocationList2020Status';
+      if (entry?.type && entry.type !== 'BitstringStatusListEntry' && !legacy) {
+        return notChecked('UNSUPPORTED_TYPE');
+      }
+      ref = legacy || !entry?.statusListCredential ? entry?.revocationListCredential : entry.statusListCredential;
+      index = parseInt(legacy || entry?.statusListIndex == null ? entry?.revocationListIndex : entry.statusListIndex, 10);
+      if (typeof ref !== 'string' || !ref || isNaN(index)) return notChecked('MALFORMED_VALUE_ERROR');
+      listId = this.statusListService.localListId(ref);
+    }
+    // Lists on another host are not fetched; only lists this service holds.
+    if (!listId) return notChecked('REMOTE_LIST_NOT_SUPPORTED');
+    return {
+      purpose,
+      ...(await this.statusListService.checkBit(listId, index, purpose, (signed) =>
+        this.verifyStatusListCredential(signed, credentialIssuer)
+      )),
+    };
+  }
+
+  // Checks the status list credential itself before its bits are trusted:
+  // its issuer, its validity dates and its signature. Returns the reason it
+  // cannot be trusted, or null.
+  async verifyStatusListCredential(signed: any, credentialIssuer?: string): Promise<string | null> {
+    const FAIL = 'STATUS_VERIFICATION_ERROR';
+    if (!signed) return FAIL;
+
+    const listIssuer = signed.issuer?.id ?? signed.issuer;
+    const trusted = [credentialIssuer, ...this.trustedStatusIssuers()].filter(Boolean);
+    if (!listIssuer || !trusted.includes(listIssuer)) return FAIL;
+
+    const now = Date.now();
+    const skew = this.clockSkewMs();
+    const from = Date.parse(signed.validFrom ?? signed.issuanceDate);
+    if (!isNaN(from) && from > now + skew) return FAIL;
+    const until = Date.parse(signed.validUntil ?? signed.expirationDate);
+    if (!isNaN(until) && until < now - skew) return FAIL;
+
+    const key = createHash('sha256').update(JSON.stringify(signed)).digest('hex');
+    const seen = this.verifiedLists.get(key);
+    if (seen && now - seen < 60000) return null;
+
+    const res: any = await this.verifyCredential(repairSignedList(signed));
+    if (res?.checks?.[0]?.proof !== 'OK') return FAIL;
+    if (this.verifiedLists.size > 200) this.verifiedLists.clear();
+    this.verifiedLists.set(key, now);
+    return null;
+  }
+
+  // 'NOK' when a date is further in the future than the allowed clock skew.
+  private validFromCheck(value: string | number | undefined): 'OK' | 'NOK' {
+    if (value === undefined || value === null || value === '') return 'OK';
+    const t = typeof value === 'number' ? value : Date.parse(value);
+    if (isNaN(t)) return 'OK';
+    return t > Date.now() + this.clockSkewMs() ? 'NOK' : 'OK';
+  }
+
+  // `revoked` is kept for existing callers (deprecated, use `status`): it is
+  // omitted when status is NOT_CHECKED, as before.
+  private buildVerifyResult(
+    dbStatus: VCStatus | undefined,
+    st: Awaited<ReturnType<CredentialsService['evaluateStatus']>>,
+    proofOk: boolean,
+    expired: 'OK' | 'NOK',
+    validFrom: 'OK' | 'NOK',
+    extraChecks: Record<string, string> = {}
+  ) {
+    return {
+      verified: proofOk && expired === 'OK' && validFrom === 'OK' && st.accepted,
+      status: dbStatus,
+      checks: [
+        {
+          ...(st.status !== 'NOT_CHECKED' && { revoked: st.status === 'FAILED' ? 'NOK' : 'OK' }),
+          status: st.status,
+          statusAccepted: st.accepted,
+          statusDetails: st.details,
+          expired,
+          validFrom,
+          proof: proofOk ? 'OK' : 'NOK',
+          ...extraChecks,
+        },
+      ],
+      ...(st.warnings.length && { warnings: st.warnings }),
+    };
   }
 
   async verifyCredentialById(credId: string) {
@@ -464,6 +635,23 @@ export class CredentialsService {
     })
   }
 
+  // VC Data Model 1.1 -> 2.0: the 2.0 context replaces the 1.1 one, and
+  // issuanceDate / expirationDate become validFrom / validUntil.
+  private upgradeToVc2(cred: any) {
+    const ctx: any[] = [].concat(cred['@context'] || []);
+    if (!ctx.includes(VC_V2)) {
+      cred['@context'] = ctx.includes(VC_V1) ? ctx.map((c) => (c === VC_V1 ? VC_V2 : c)) : [VC_V2, ...ctx];
+    }
+    if (cred.issuanceDate !== undefined) {
+      cred.validFrom = cred.validFrom ?? cred.issuanceDate;
+      delete cred.issuanceDate;
+    }
+    if (cred.expirationDate !== undefined) {
+      cred.validUntil = cred.validUntil ?? cred.expirationDate;
+      delete cred.expirationDate;
+    }
+  }
+
   async issueCredential(issueRequest: IssueCredentialDTO) {
     this.logger.debug(`Received issue credential request`);
     const credInReq = issueRequest.credential;
@@ -515,17 +703,24 @@ export class CredentialsService {
 
     // Optionally reserve a status-list index and embed credentialStatus
     // BEFORE signing so the proof covers it. Off by default → ldp_vc unchanged.
+    // mdoc carries no status reference, so it does not take a list position.
     let statusListCredential: string | undefined;
     let statusListIndex: number | undefined;
-    if (this.statusListEnabled) {
+    if (this.statusListEnabled && format !== 'mso_mdoc') {
       try {
         const allocation = await this.statusListService.allocateIndex(issuerId);
         statusListCredential = allocation.statusListCredential;
         statusListIndex = allocation.index;
         (credInReq as any).credentialStatus =
           this.statusListService.buildCredentialStatus(statusListCredential, statusListIndex);
+        // Bitstring Status List is defined for VC Data Model 2.0 only, so a
+        // JSON-LD or JWT credential with a status entry is issued as 2.0.
+        // (SD-JWT VC uses the IETF Token Status List claim instead.)
+        if (format === 'ldp_vc' || format === 'jwt_vc_json') this.upgradeToVc2(credInReq);
       } catch (err) {
+        // Do not issue a credential that can never be revoked.
         this.logger.error('Error allocating status list index', err);
+        throw new InternalServerErrorException('Problem allocating status list index');
       }
     }
 
@@ -543,10 +738,17 @@ export class CredentialsService {
           docType: issueRequest.docType,
           namespaces: issueRequest.namespaces,
           vct: issueRequest.vct,
+          statusList:
+            statusListCredential !== undefined && statusListIndex !== undefined
+              ? { listId: statusListCredential, index: statusListIndex }
+              : undefined,
         }
       );
     } catch (err) {
       this.logger.error('Error signing the credential', err);
+      // a request the signer refuses (for example a reserved SD-JWT claim name) is
+      // the caller's error, not a server fault
+      if (err instanceof HttpException && err.getStatus() < 500) throw err;
       throw new InternalServerErrorException('Problem signing the credential');
     }
     this.logger.debug(`signed credential (${format})`);
@@ -608,28 +810,26 @@ export class CredentialsService {
 
   async deleteCredential(id: string) {
     try {
+      // The DB update is the revocation. statusListSynced=false marks that the
+      // published list still has to catch up; the sync worker retries it if
+      // the immediate attempt below fails.
       const credential = await this.prisma.verifiableCredentials.update({
         where: { id: id },
         data: {
           status: 'REVOKED',
+          statusListSynced: false,
+          updated_at: new Date(), // when it became pending, for the stale-revocation alert
         },
       });
-      // Also flip the StatusList bit so verifiers relying on the published
-      // bitstring (not the DB) see the revocation. Best-effort; the DB status
-      // remains the source of truth for the by-id verify path.
       if (
         this.statusListEnabled &&
-        (credential as any).statusListCredential != null &&
-        (credential as any).statusListIndex != null
+        credential.statusListCredential != null &&
+        credential.statusListIndex != null
       ) {
         try {
-          await this.statusListService.setRevoked(
-            (credential as any).statusListCredential,
-            (credential as any).statusListIndex,
-            credential.issuer
-          );
+          await this.statusListService.applyPendingRevocations(credential.statusListCredential);
         } catch (err) {
-          this.logger.error('Error updating status list on revoke', err);
+          this.logger.error('Error updating status list on revoke; worker will retry', err);
         }
       }
       return credential;
@@ -690,6 +890,14 @@ export class CredentialsService {
     return signed;
   }
 
+  // The W3C list plus its cache headers' inputs (ETag, ttl).
+  async getStatusListCredentialWithMeta(id: string) {
+    const result = await this.statusListService.getStatusListCredentialWithMeta(id);
+    if (!result) throw new NotFoundException('Status list credential not found');
+    return result;
+  }
+
+  // The same list as an IETF Token Status List token (statuslist+jwt).
   async getStatusListToken(id: string) {
     const result = await this.statusListService.getStatusListToken(id);
     if (!result) throw new NotFoundException('Status list credential not found');

@@ -6,6 +6,9 @@ export const DOCUMENTS = {
     "https://www.w3.org/ns/credentials/v2": vc2Contexts.get(
         "https://www.w3.org/ns/credentials/v2"
     ),
+    // RevocationList2020 context, bundled so status lists and credentials issued
+    // before the move to Bitstring Status List (VC 2.0) still sign/verify offline.
+    "https://w3id.org/vc-revocation-list-2020/v1": {"@context": {"@protected": true, "RevocationList2020Credential": {"@id": "https://w3id.org/vc-revocation-list-2020#RevocationList2020Credential", "@context": {"@protected": true, "id": "@id", "type": "@type", "description": "http://schema.org/description", "name": "http://schema.org/name"}}, "RevocationList2020": {"@id": "https://w3id.org/vc-revocation-list-2020#RevocationList2020", "@context": {"@protected": true, "id": "@id", "type": "@type", "encodedList": "https://w3id.org/vc-revocation-list-2020#encodedList"}}, "RevocationList2020Status": {"@id": "https://w3id.org/vc-revocation-list-2020#RevocationList2020Status", "@context": {"@protected": true, "id": "@id", "type": "@type", "revocationListCredential": {"@id": "https://w3id.org/vc-revocation-list-2020#revocationListCredential", "@type": "@id"}, "revocationListIndex": "https://w3id.org/vc-revocation-list-2020#revocationListIndex"}}}},
     "https://www.w3.org/2018/credentials/v1": {
         "@context": {
             "@version": 1.1,
