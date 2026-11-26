@@ -78,6 +78,19 @@ describe('Oid4vciService', () => {
       );
     });
 
+    it('an ldp_vc configuration publishes the @context its credentials are issued with', async () => {
+      // Inji-SDK wallets build the credential request from credential_definition
+      // and refuse to download without its @context.
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['ldp_vc', 'vc+sd-jwt'] })]);
+      const meta: any = await makeService().issuerMetadata();
+      const def = meta.credential_configurations_supported['did:schema:teacher_ldp_vc'].credential_definition;
+      expect(def.type).toEqual(['VerifiableCredential', 'Teacher Credential']);
+      expect(def['@context']).toEqual([
+        'https://www.w3.org/2018/credentials/v1',
+        'https://issuer.example/contexts/Teacher%20Credential',
+      ]);
+    });
+
     it('mso_mdoc format has doctype/claims, no credential_definition', async () => {
       schema.getOid4vciConfigs.mockResolvedValue([
         makeSchemaConfig({

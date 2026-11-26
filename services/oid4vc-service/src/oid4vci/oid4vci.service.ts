@@ -119,6 +119,13 @@ export class Oid4vciService {
               : {
                   credential_definition: {
                     type: ['VerifiableCredential', cfg.name],
+                    // The contexts issued credentials carry (see issueForSession),
+                    // at the public URL. Inji-SDK wallets build their request
+                    // from this and refuse to download without it.
+                    '@context': [
+                      'https://www.w3.org/2018/credentials/v1',
+                      `${this.config.publicUrl}/contexts/${encodeURIComponent(cfg.name)}`,
+                    ],
                   },
                 }),
           // internal hint (not part of the spec response consumers care about)
