@@ -244,6 +244,25 @@ export class Oid4vpService {
       }
     }
 
+    // The wallet may answer with an error instead of a presentation (OpenID4VP
+    // error response), e.g. access_denied when the holder declines. That is a
+    // complete, valid answer: record it as the wallet's error and acknowledge
+    // it, rather than failing it as a malformed presentation.
+    if (body.error && !body.vp_token) {
+      const code = /^[A-Za-z0-9_.-]{1,64}$/.test(String(body.error)) ? String(body.error) : 'invalid_wallet_error';
+      const description =
+        typeof body.error_description === 'string' ? body.error_description.slice(0, 180) : '';
+      const result = {
+        verified: false,
+        checks: {},
+        walletError: code,
+        error: description ? `${code}: ${description}` : code,
+      };
+      await this.store.set(key, { ...txn, status: 'failed', result }, this.config.ttl.vpTxn);
+      this.logger.log(`VP transaction answered with wallet error: ${code}`);
+      return { redirect_uri: null, status: 'ok' };
+    }
+
     const checks: Record<string, string> = {};
     try {
       if (!body.vp_token) throw new Error('missing vp_token');

@@ -632,6 +632,39 @@ describe('Oid4vpService — submitResponse', () => {
     });
   });
 
+  describe('wallet error responses', () => {
+    // OpenID4VP lets the wallet answer with an error (e.g. the holder declined)
+    // instead of a vp_token. That is a valid response to record as such, not a
+    // malformed presentation ("missing vp_token").
+    it('records access_denied as the wallet declining, and acknowledges it', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      const res = await service.submitResponse({ state, error: 'access_denied', error_description: 'The holder declined' });
+      expect(res).toEqual({ redirect_uri: null, status: 'ok' });
+      const stored = await store.get<any>(key);
+      expect(stored.status).toBe('failed');
+      expect(stored.result.verified).toBe(false);
+      expect(stored.result.walletError).toBe('access_denied');
+      expect(stored.result.error).toBe('access_denied: The holder declined');
+    });
+
+    it('does not store an error code that is not an OAuth error token', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      await service.submitResponse({ state, error: '<img src=x>', error_description: 'x'.repeat(500) });
+      const stored = await store.get<any>(key);
+      expect(stored.result.walletError).toBe('invalid_wallet_error');
+      expect(stored.result.error.length).toBeLessThanOrEqual(260);
+    });
+
+    it('a second answer after the error is refused (single use)', async () => {
+      const service = makeService();
+      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      await service.submitResponse({ state, error: 'access_denied' });
+      await expect(service.submitResponse({ state, vp_token: '{}' })).rejects.toThrow('transaction not pending');
+    });
+  });
+
   describe('expired credentials', () => {
     // A credential past its expirationDate (e.g. issued to a minor, now past the
     // birthday that changed the answer) must not be accepted, and the result has
