@@ -149,3 +149,45 @@ describe('IdentityUtilsService', () => {
     });
   });
 });
+
+describe('IdentityUtilsService — dropped connections to identity-service', () => {
+  // A pooled keep-alive connection can be closed by identity-service just as it
+  // is reused; the request then fails with "socket hang up" (ECONNRESET) though
+  // nothing is wrong. Seen live: issuance failed once with "Error generating DID".
+  const axios = require('axios');
+  const dropped = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+
+  function serviceWith(outcomes: Array<'drop' | 'ok' | 500>) {
+    const calls: string[] = [];
+    const adapter = async (config: any) => {
+      calls.push(config.url);
+      const next = outcomes.shift();
+      if (next === 'drop') throw Object.assign(dropped(), { config });
+      const status = next === 500 ? 500 : 200;
+      const response = { data: [{ id: 'did:rcw:1' }], status, statusText: '', headers: {}, config };
+      if (status >= 400) throw Object.assign(new Error('Request failed with status code 500'), { config, response });
+      return response;
+    };
+    process.env.IDENTITY_BASE_URL = 'http://identity:3332';
+    const service = new IdentityUtilsService({ axiosRef: axios.create({ adapter }) } as any);
+    return { service, calls };
+  }
+
+  it('retries once after a dropped connection, and succeeds', async () => {
+    const { service, calls } = serviceWith(['drop', 'ok']);
+    await expect(service.generateDID(['x'])).resolves.toEqual([{ id: 'did:rcw:1' }]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('gives up after one retry', async () => {
+    const { service, calls } = serviceWith(['drop', 'drop', 'ok']);
+    await expect(service.generateDID(['x'])).rejects.toThrow('Error generating DID');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not retry an HTTP error from identity-service', async () => {
+    const { service, calls } = serviceWith([500, 'ok']);
+    await expect(service.generateDID(['x'])).rejects.toThrow('Error generating DID');
+    expect(calls).toHaveLength(1);
+  });
+});
