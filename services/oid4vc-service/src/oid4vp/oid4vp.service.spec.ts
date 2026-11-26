@@ -738,6 +738,67 @@ describe('Oid4vpService — submitResponse', () => {
       expect(stored.result.checks.pex).toBe('OK');
     });
 
+    // Inji's shape: a Data Integrity VP (JsonWebSignature2020, detached JWS) around
+    // an Ed25519Signature2020 credential.
+    function injiVp(vcProof: any = { type: 'Ed25519Signature2020', proofValue: 'z...' }) {
+      const header = Buffer.from(JSON.stringify({ alg: 'ES256', b64: false, crit: ['b64'] })).toString('base64url');
+      return {
+        type: ['VerifiablePresentation'],
+        holder: 'did:rcw:holder-1',
+        proof: { type: 'JsonWebSignature2020', challenge: 'nonce-1', domain: clientId, jws: `${header}..sig` },
+        verifiableCredential: [
+          {
+            type: ['VerifiableCredential', 'AgeVerificationCredential'],
+            issuer: 'did:web:issuer.example',
+            credentialSubject: { id: 'did:rcw:holder-1', ageOver18: true },
+            proof: vcProof,
+          },
+        ],
+      };
+    }
+    const submit = (service: any, state: string, vp: any) =>
+      service.submitResponse({
+        state,
+        vp_token: vp,
+        presentation_submission: { descriptor_map: [{ id: 'd1', format: 'ldp_vc', path: '$' }] },
+      });
+
+    it('hands PEX the whole ldp credential, so $.type and $.issuer can be matched', async () => {
+      const service = makeService();
+      const { state } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp());
+      const presented = pex.evaluate.mock.calls[0][1];
+      expect(presented[0].credential.issuer).toBe('did:web:issuer.example');
+      expect(presented[0].credential.type).toContain('AgeVerificationCredential');
+    });
+
+    it('reports algs for an ldp_vc presentation: the VP JWS alg and the credential suite', async () => {
+      const service = makeService();
+      const { state, key } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp());
+      const stored = await store.get<any>(key);
+      expect(stored.result.algs).toEqual(['ES256', 'EdDSA']);
+    });
+
+    it('reports an unrecognised credential proof suite as itself, so an allowlist refuses it', async () => {
+      const service = makeService();
+      const { state, key } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp({ type: 'BbsBlsSignature2020' }));
+      const stored = await store.get<any>(key);
+      // Never silently dropped: dropping it would leave only the VP's ES256 and
+      // let an unapproved credential signature through a relying party's allowlist.
+      expect(stored.result.algs).toEqual(['ES256', 'BbsBlsSignature2020']);
+    });
+
     it('accepts a JSON-string presentation_submission (form-encoded shape)', async () => {
       const service = makeService();
       const { state } = await pexTxn();

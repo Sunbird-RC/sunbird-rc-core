@@ -621,7 +621,17 @@ export class Oid4vpService {
       if (!subjectId || subjectId !== holderDid) {
         throw new Error('holder binding failed: missing or mismatched subject id');
       }
-      presented.push({ types: vc.types, vct: vc.vct, format: vc.format, claims: vc.claims });
+      presented.push({
+        types: vc.types,
+        vct: vc.vct,
+        format: vc.format,
+        claims: vc.claims,
+        // The whole (verified) credential, so a PEX field can reach `type`/`issuer`.
+        credential: vc.raw,
+        // The holder's VP signature and this credential's issuer signature, for
+        // verifiers enforcing an algorithm allowlist — same purpose as SD-JWT's.
+        algs: [...new Set([...this.ldpProofAlgs(proof), ...this.ldpProofAlgs(vc.raw?.proof)])],
+      });
     }
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
@@ -709,6 +719,37 @@ export class Oid4vpService {
    * so a relying party can apply an algorithm allowlist, which it otherwise
    * cannot do: `alg` lives in the JWS header and never reaches the claim set.
    */
+  /**
+   * The signature algorithm(s) behind a Data Integrity proof, as JOSE `alg`
+   * names so one allowlist covers SD-JWT and ldp_vc alike.
+   *
+   * JsonWebSignature2020 carries a JWS, whose header names the alg. The other
+   * suites fix their algorithm by name. An unrecognised suite is reported as
+   * its own type rather than omitted: omitting it would leave only the other
+   * signature's alg on the result, and an allowlist would approve a
+   * presentation whose credential signature it never saw.
+   */
+  private ldpProofAlgs(proof: any): string[] {
+    const proofs = Array.isArray(proof) ? proof : proof ? [proof] : [];
+    const SUITE_ALG: Record<string, string> = {
+      Ed25519Signature2018: 'EdDSA',
+      Ed25519Signature2020: 'EdDSA',
+      RsaSignature2018: 'RS256',
+      EcdsaSecp256k1Signature2019: 'ES256K',
+    };
+    return proofs.map((p: any) => {
+      if (p?.type === 'JsonWebSignature2020' && typeof p.jws === 'string') {
+        try {
+          const alg = jose.decodeProtectedHeader(p.jws)?.alg;
+          if (typeof alg === 'string') return alg;
+        } catch {
+          // fall through: reported as the suite name, which no allowlist approves
+        }
+      }
+      return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
+    });
+  }
+
   private presentationAlgs(sdJwt: string): string[] {
     const parts = String(sdJwt).split('~');
     const jws = parts[0];

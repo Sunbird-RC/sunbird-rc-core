@@ -8,6 +8,9 @@ type Presented = {
   docType?: string;
   format: string;
   claims: Record<string, any>;
+  // The whole credential, for W3C formats that have one as an object (ldp_vc).
+  // Credential-level fields — `type`, `issuer` — live here, not in `claims`.
+  credential?: Record<string, any>;
 };
 
 type DescriptorResult = { matched: boolean; disclosed?: Record<string, any>; consumedIdx?: number };
@@ -159,6 +162,14 @@ export class PexService {
       const segments = this.stripWrapperSegments(path, p.format);
       const value = walkSegments(p.claims, segments);
       if (value !== undefined) return { key: segments.join('.'), value };
+      // Not a subject claim: try the credential itself, so `$.type` can pin the
+      // credential type and `$.issuer` can hand the verifier an issuer to check
+      // trust against. Subject first, so existing subject paths are unchanged.
+      if (p.credential) {
+        const top = parseJsonPath(path);
+        const credValue = walkSegments(p.credential, top);
+        if (credValue !== undefined) return { key: top.join('.'), value: credValue };
+      }
     }
     return undefined;
   }
@@ -176,27 +187,35 @@ export class PexService {
     return segments;
   }
 
-  // filter subset: type (string|number|integer|boolean), const (equality),
-  // enum (membership), pattern (regex). Unknown keyword or type → fails
-  // closed (treated as non-matching), not silently ignored. `type` is
-  // required by wallets, which reject a filter without one.
+  // filter subset: type (string|number|integer|boolean|object|array), const
+  // (equality), enum (membership), pattern (regex), contains (some array item
+  // matches a sub-filter). Unknown keyword or type → fails closed (treated as
+  // non-matching), not silently ignored. `type` is required by wallets, which
+  // reject a filter without one — hence object/array, for `$.type` constraints:
+  // `{type:'array', contains:{const:X}}` (DIF) or `{type:'object', pattern:X}`
+  // (what the Brazil Inji verifiers send; pattern tests the joined array).
   // (ajv) if a producer's definition ever needs allOf/minimum/format/etc.
   private matchesFilter(filter: any, value: any): boolean {
     if (!filter) return true;
     const keys = Object.keys(filter);
-    if (keys.some((k) => !['type', 'const', 'enum', 'pattern'].includes(k))) return false;
+    if (keys.some((k) => !['type', 'const', 'enum', 'pattern', 'contains'].includes(k))) return false;
     if ('type' in filter) {
       const typeOk: Record<string, boolean> = {
         string: typeof value === 'string',
         number: typeof value === 'number',
         integer: Number.isInteger(value),
         boolean: typeof value === 'boolean',
+        object: value !== null && typeof value === 'object',
+        array: Array.isArray(value),
       };
       if (!typeOk[filter.type]) return false;
     }
     if ('const' in filter && value !== filter.const) return false;
     if ('enum' in filter && !filter.enum.includes(value)) return false;
     if ('pattern' in filter && !new RegExp(filter.pattern).test(String(value))) return false;
+    if ('contains' in filter) {
+      if (!Array.isArray(value) || !value.some((item) => this.matchesFilter(filter.contains, item))) return false;
+    }
     return true;
   }
 }
