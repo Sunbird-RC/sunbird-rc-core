@@ -250,6 +250,34 @@ describe('Oid4vciService', () => {
       expect(res.credential_offer.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code']).toBeDefined();
     });
 
+    it('stores an expiration_date for the issued credential', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: { name: 'Alice' },
+        expiration_date: '2099-05-26',
+      });
+      const session: any = await store.get(`oid4vc:offer:${res.offer_id}`);
+      expect(session.expirationDate).toBe('2099-05-26T00:00:00.000Z');
+    });
+
+    it('refuses an unparseable or past expiration_date', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const service = makeService();
+      for (const expiration_date of ['not-a-date', '2001-01-01']) {
+        await expect(
+          service.createOffer({ credential_configuration_id: 'did:schema:teacher', claims: {}, expiration_date }),
+        ).rejects.toThrow(/expiration_date/);
+      }
+    });
+
+    it('an offer without expiration_date stores none', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({ credential_configuration_id: 'did:schema:teacher', claims: {} });
+      const session: any = await store.get(`oid4vc:offer:${res.offer_id}`);
+      expect(session.expirationDate).toBeUndefined();
+    });
+
     it('draft13CompatMode returns `credentials` instead of `credential_configuration_ids`', async () => {
       process.env.DRAFT13_COMPAT_MODE = 'true';
       schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);

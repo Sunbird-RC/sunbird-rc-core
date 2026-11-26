@@ -632,6 +632,62 @@ describe('Oid4vpService — submitResponse', () => {
     });
   });
 
+  describe('expired credentials', () => {
+    // A credential past its expirationDate (e.g. issued to a minor, now past the
+    // birthday that changed the answer) must not be accepted, and the result has
+    // to say so as its own check rather than as a signature failure.
+    it('SD-JWT: rejected as expired, reported as the expiry check', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      const sdJwt = `${fakeJwt({ vct: 'TestVct' })}~`;
+      // Expiry is reported as such even when the verification library also
+      // failed the proof because of it.
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'NOK', revoked: 'OK', expired: 'NOK' }] });
+      await expectForbidden(service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) }), 'credential expired');
+      const stored = await store.get<any>(key);
+      expect(stored.result.checks.expiry).toBe('NOK');
+    });
+
+    it('SD-JWT: a valid credential passes the expiry check', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      const sdJwt = `${fakeJwt({ vct: 'TestVct', sub: 'did:rcw:holder-1' })}~`;
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', expired: 'OK' }] });
+      dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
+      await service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) });
+      const stored = await store.get<any>(key);
+      expect(stored.result.checks.expiry).toBe('OK');
+    });
+
+    it('ldp_vc (PEX): an expired embedded credential is rejected', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({
+        queryMode: 'pex',
+        dcqlQuery: undefined,
+        presentationDefinition: { input_descriptors: [{ id: 'd1', constraints: { fields: [] } }] },
+      });
+      const vp = {
+        type: ['VerifiablePresentation'],
+        holder: 'did:rcw:holder-1',
+        proof: { challenge: 'nonce-1', domain: clientId },
+        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+      };
+      credentials.verify
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] }) // the VP's own proof
+        .mockResolvedValueOnce({ checks: [{ proof: 'NOK', revoked: 'OK', expired: 'NOK' }] }); // the credential: the VC library also fails the proof of an expired ldp_vc
+      await expectForbidden(
+        service.submitResponse({
+          state,
+          vp_token: vp,
+          presentation_submission: { descriptor_map: [{ id: 'd1', format: 'ldp_vc', path: '$' }] },
+        }),
+        'credential expired',
+      );
+      const stored = await store.get<any>(key);
+      expect(stored.result.checks.expiry).toBe('NOK');
+    });
+  });
+
   describe('mso_mdoc branch', () => {
     it('happy path delegates to buildSessionTranscript/verifyMdocPresentation', async () => {
       const service = makeService();

@@ -30,6 +30,11 @@ interface OfferSession {
   vct?: string;
   issuerDid: string;
   claims: Record<string, any>;
+  /**
+   * When the issued credential stops being valid (ISO date-time), e.g. the
+   * birthday on which a derived "not over 18" becomes wrong. Absent: no expiry.
+   */
+  expirationDate?: string;
   preAuthCode: string;
   txCodeRequired: boolean;
   tags: string[];
@@ -187,6 +192,8 @@ export class Oid4vciService {
     tx_code_required?: boolean;
     tags?: string[];
     deferred_claim_id?: string;
+    /** Optional ISO date / date-time after which the credential is invalid; must be in the future. */
+    expiration_date?: string;
   }) {
     const configs = await this.schema.getOid4vciConfigs();
     // Prefer an exact match on the stable, always-unique schemaId — this is
@@ -274,6 +281,7 @@ export class Oid4vciService {
     const configId = cfg.formats.length > 1 ? `${cfg.schemaId}_${format}` : cfg.schemaId;
 
     const id = uuid();
+    const expirationDate = this.parseExpirationDate(body.expiration_date);
     const preAuthCode = this.randomToken();
     const session: OfferSession = {
       credentialConfigurationId: configId,
@@ -290,6 +298,7 @@ export class Oid4vciService {
       // schema) always carrying the same one hardcoded issuer.
       issuerDid: cfg.author || this.tokens.getIssuerDid(),
       claims: body.claims || {},
+      ...(expirationDate ? { expirationDate } : {}),
       preAuthCode,
       txCodeRequired: !!body.tx_code_required,
       tags: body.tags || cfg.tags || [cfg.name],
@@ -389,6 +398,19 @@ export class Oid4vciService {
   }
 
   // --- Nonce ---------------------------------------------------------------
+
+  /** Validates an offer's optional expiration_date: a real date, in the future. */
+  private parseExpirationDate(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === '') return undefined;
+    const date = new Date(String(value));
+    if (typeof value !== 'string' || Number.isNaN(date.getTime())) {
+      throw new BadRequestException('invalid_request: expiration_date is not a valid date');
+    }
+    if (date.getTime() <= Date.now()) {
+      throw new BadRequestException('invalid_request: expiration_date must be in the future');
+    }
+    return date.toISOString();
+  }
 
   async issueNonce(): Promise<string> {
     const nonce = this.randomToken();
@@ -516,6 +538,7 @@ export class Oid4vciService {
       type: ['VerifiableCredential', typeName],
       issuer: session.issuerDid,
       issuanceDate: new Date().toISOString(),
+      ...(session.expirationDate ? { expirationDate: session.expirationDate } : {}),
       credentialSubject: {
         ...(holderDid ? { id: holderDid } : {}),
         ...session.claims,
