@@ -21,7 +21,7 @@ import { RENDER_OUTPUT } from './enums/renderOutput.enum';
 import { TerminusModule } from '@nestjs/terminus';
 import { HttpModule, HttpService } from '@nestjs/axios';
 import { execSync } from 'child_process';
-import { NotFoundException } from '@nestjs/common';
+import { InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { DOCUMENTS } from './documents';
 
 const hasWkhtmltopdf = (() => {
@@ -444,6 +444,127 @@ describe('CredentialsService — mocked unit branches', () => {
       const result: any = await service.verifyCredential(vp as any);
       expect(resolveDID).toHaveBeenCalledWith('did:web:example.com');
       expect(result.errors).toBeDefined();
+    });
+  });
+
+  describe('issueCredential — status list allocation failure (Issue #392)', () => {
+    const samplePayload: any = {
+      credential: {
+        '@context': ['https://www.w3.org/2018/credentials/v1'],
+        type: ['VerifiableCredential'],
+        issuer: 'did:rcw:issuer-1',
+        credentialSubject: { id: 'did:rcw:holder-1' },
+      },
+      credentialSchemaId: 'schema-1',
+      credentialSchemaVersion: '1.0.0',
+    };
+
+    const buildIssuanceService = async (options: {
+      statusListService?: any;
+      prismaCreate?: jest.Mock;
+      statusListEnabled?: boolean;
+    } = {}) => {
+      const prismaCreate = options.prismaCreate || jest.fn().mockResolvedValue({
+        id: 'did:rcw:cred-1',
+        credential_schema: 'schema-1',
+        signed: { id: 'did:rcw:cred-1', proof: { proofValue: 'test' } },
+        created_at: new Date(),
+        updated_at: new Date(),
+      });
+      const service = await makeService({
+        statusListService: options.statusListService || {},
+        prisma: { verifiableCredentials: { create: prismaCreate } },
+        schemaUtilsService: {
+          getCredentialSchema: jest.fn().mockResolvedValue({ schema: {} }),
+          verifyCredentialSubject: jest.fn().mockResolvedValue({ valid: true, errors: [] }),
+        },
+        identityUtilsService: {
+          generateDID: jest.fn().mockResolvedValue([{ id: 'did:rcw:cred-1' }]),
+        },
+        credentialFormatService: {
+          signInFormat: jest.fn().mockResolvedValue({
+            signed: { id: 'did:rcw:cred-1', proof: { proofValue: 'test' } },
+            enveloped: false,
+          }),
+        },
+      });
+      (service as any).statusListEnabled = options.statusListEnabled ?? true;
+      return { service, prismaCreate };
+    };
+
+    it('throws InternalServerErrorException and aborts issuance when status list allocation fails', async () => {
+      const allocateIndex = jest.fn().mockRejectedValue(new Error('Allocation failed: list full'));
+      const { service, prismaCreate } = await buildIssuanceService({
+        statusListService: { allocateIndex },
+      });
+
+      await expect(service.issueCredential(samplePayload)).rejects.toThrow(
+        InternalServerErrorException,
+      );
+      await expect(service.issueCredential(samplePayload)).rejects.toThrow(
+        'Error allocating status list index: Allocation failed: list full',
+      );
+      expect(allocateIndex).toHaveBeenCalledWith('did:rcw:issuer-1');
+      expect(prismaCreate).not.toHaveBeenCalled();
+    });
+
+    it('handles non-Error objects thrown during allocation gracefully', async () => {
+      const allocateIndex = jest.fn().mockRejectedValue('String error from external service');
+      const { service, prismaCreate } = await buildIssuanceService({
+        statusListService: { allocateIndex },
+      });
+
+      await expect(service.issueCredential(samplePayload)).rejects.toThrow(
+        InternalServerErrorException,
+      );
+      await expect(service.issueCredential(samplePayload)).rejects.toThrow(
+        'Error allocating status list index: String error from external service',
+      );
+      expect(prismaCreate).not.toHaveBeenCalled();
+    });
+
+    it('proceeds with issuance without calling allocateIndex when statusListEnabled is false', async () => {
+      const allocateIndex = jest.fn();
+      const { service, prismaCreate } = await buildIssuanceService({
+        statusListService: { allocateIndex },
+        statusListEnabled: false,
+      });
+
+      const result = await service.issueCredential(samplePayload);
+      expect(allocateIndex).not.toHaveBeenCalled();
+      expect(prismaCreate).toHaveBeenCalledTimes(1);
+      expect(result).toBeDefined();
+    });
+
+    it('successfully issues credential with credentialStatus when status list allocation succeeds', async () => {
+      const allocateIndex = jest.fn().mockResolvedValue({
+        statusListCredential: 'list-1',
+        index: 42,
+      });
+      const buildCredentialStatus = jest.fn().mockReturnValue({
+        id: 'https://example.com/status/1#42',
+        type: 'BitstringStatusListEntry',
+        statusPurpose: 'revocation',
+        statusListIndex: '42',
+        statusListCredential: 'list-1',
+      });
+      const { service, prismaCreate } = await buildIssuanceService({
+        statusListService: { allocateIndex, buildCredentialStatus },
+      });
+
+      const result = await service.issueCredential(samplePayload);
+      expect(allocateIndex).toHaveBeenCalledWith('did:rcw:issuer-1');
+      expect(buildCredentialStatus).toHaveBeenCalledWith('list-1', 42);
+      expect(prismaCreate).toHaveBeenCalledTimes(1);
+      expect(prismaCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            statusListCredential: 'list-1',
+            statusListIndex: 42,
+          }),
+        }),
+      );
+      expect(result).toBeDefined();
     });
   });
 });
