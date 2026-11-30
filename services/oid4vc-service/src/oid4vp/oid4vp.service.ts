@@ -415,7 +415,7 @@ export class Oid4vpService {
         const dcqlResult = this.dcql.evaluate(txn.dcqlQuery, presented, {
           rejectUnrequestedDisclosures: this.config.rejectUnrequestedDisclosures,
         });
-        if (!dcqlResult.satisfied) throw new Error(`DCQL not satisfied: ${dcqlResult.reason}`);
+        if (!dcqlResult.satisfied) throw new VpError('CLAIMS_NOT_SATISFIED', `DCQL not satisfied: ${dcqlResult.reason}`);
         checks.dcql = 'OK';
         matched = dcqlResult.matched;
       }
@@ -423,11 +423,15 @@ export class Oid4vpService {
       // Store the result. `algs` carries the signature algorithms observed on
       // each presentation, for verifiers enforcing an algorithm policy.
       const algs = [...new Set(presented.flatMap((p: any) => p.algs || []))];
+      // 'OK' only if credentials-service really evaluated revocation for every
+      // credential (it omits `revoked` otherwise; mdoc never has it).
+      checks.revocation = credentialReports.some((r) => r.checks.status === 'NOT_CHECKED') ? 'NOT_CHECKED' : 'OK';
       const result = {
         verified: true,
         checks,
         claims: matched,
         holderDid,
+        credentials: credentialReports,
         ...(algs.length ? { algs } : {}),
       };
       await this.store.set(key, { ...txn, status: 'verified', result }, this.config.ttl.vpTxn);
@@ -541,11 +545,6 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
 
-      // Claim reconstruction is independent of the trust check above —
-      // extractCredentials() already tolerates a trailing KB-JWT segment
-      // (silently skipped as an unparseable "disclosure").
-      const [parsed] = this.extractCredentials({ verifiableCredential: [entry] });
-      if (!parsed) throw new Error('unable to parse SD-JWT claims');
       // Report which algorithms were actually used, so a verifier can hold
       // an algorithm allowlist. The signatures are verified above and in
       // credentials-service; without surfacing the `alg` here, a relying
