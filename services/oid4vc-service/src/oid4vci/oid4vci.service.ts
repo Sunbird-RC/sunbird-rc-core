@@ -296,7 +296,7 @@ export class Oid4vciService {
         this.logger.warn(
           'POST /oid4vc/offer is UNAUTHENTICATED and trusts caller-supplied claims — ' +
             'anyone who can reach it can mint a credential about anyone. ' +
-            `Set OFFER_REQUIRES_STAFF=true (with KEYCLOAK_PUBLIC_URL) to require the ${staffRole} role.`,
+            `Set OFFER_REQUIRES_STAFF=true (with OIDC_ISSUER or KEYCLOAK_PUBLIC_URL) to require the ${staffRole} role.`,
         );
       }
       return;
@@ -305,7 +305,7 @@ export class Oid4vciService {
       // Failing closed: asking for a role check with no way to check roles must
       // not silently degrade into no check at all.
       throw new BadRequestException(
-        'server_error: OFFER_REQUIRES_STAFF is set but KEYCLOAK_PUBLIC_URL is not configured',
+        'server_error: OFFER_REQUIRES_STAFF is set but no OIDC provider is configured (OIDC_ISSUER or KEYCLOAK_PUBLIC_URL)',
       );
     }
     const token = await this.tokens.validateAccessToken(authHeader);
@@ -433,7 +433,7 @@ export class Oid4vciService {
     const useAuthCode = body.grant === 'authorization_code';
     if (useAuthCode && !this.config.keycloak.enabled) {
       throw new BadRequestException(
-        'server_error: authorization_code offers require KEYCLOAK_PUBLIC_URL to be configured',
+        'server_error: authorization_code offers require an OIDC provider (OIDC_ISSUER or KEYCLOAK_PUBLIC_URL)',
       );
     }
     const preAuthCode = this.randomToken();
@@ -726,7 +726,7 @@ export class Oid4vciService {
     // looking through Keycloak users for a problem that is in the environment.
     if (!this.config.keycloak.subjectClaim) {
       throw new BadRequestException(
-        'server_error: self-service issuance requires KEYCLOAK_SUBJECT_CLAIM — set it to ' +
+        'server_error: self-service issuance requires OIDC_SUBJECT_CLAIM (or KEYCLOAK_SUBJECT_CLAIM) — set it to ' +
           "the token claim carrying the holder's registry key (there is no default, " +
           'because the field name belongs to the deployment, not to this service)',
       );

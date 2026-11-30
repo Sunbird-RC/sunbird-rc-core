@@ -39,21 +39,30 @@ export class TokenService implements OnModuleInit {
   constructor(private readonly identity: IdentityClient) {}
 
   private get keycloakIssuer(): string {
-    return `${this.config.keycloak.publicUrl}/realms/${this.config.keycloak.realm}`;
+    return this.config.keycloak.issuer;
   }
 
   /**
-   * Cached remote JWK set for the realm. `createRemoteJWKSet` handles its own
-   * caching and cooldown, so a token signed with an unknown `kid` triggers at
-   * most one refetch rather than one per request — which would otherwise be a
-   * trivial way to have us hammer Keycloak.
+   * Cached remote JWK set for the OIDC provider. `createRemoteJWKSet` handles
+   * its own caching and cooldown, so a token signed with an unknown `kid`
+   * triggers at most one refetch rather than one per request — which would
+   * otherwise be a trivial way to have us hammer the provider.
+   *
+   * The key URL is configured (OIDC_JWKS_URI, or Keycloak's realm layout) or
+   * read once from the provider's discovery document. A failed discovery is not
+   * cached, so the next token retries it.
    */
-  private get keycloakKeys() {
+  private async keycloakKeys() {
     if (!this.keycloakJwks) {
-      const base = this.config.keycloak.internalUrl || this.config.keycloak.publicUrl;
-      const url = `${base}/realms/${this.config.keycloak.realm}/protocol/openid-connect/certs`;
+      let url = this.config.keycloak.jwksUri;
+      if (!url) {
+        const res = await fetch(`${this.keycloakIssuer}/.well-known/openid-configuration`);
+        if (!res.ok) throw new Error(`OIDC discovery at ${this.keycloakIssuer} failed: HTTP ${res.status}`);
+        url = (await res.json())?.jwks_uri;
+        if (typeof url !== 'string' || !url) throw new Error(`OIDC discovery at ${this.keycloakIssuer} has no jwks_uri`);
+      }
       this.keycloakJwks = jose.createRemoteJWKSet(new URL(url));
-      this.logger.log(`Keycloak JWKS: ${url}`);
+      this.logger.log(`OIDC provider keys: ${url}`);
     }
     return this.keycloakJwks;
   }
@@ -151,7 +160,7 @@ export class TokenService implements OnModuleInit {
    */
   private async validateKeycloakToken(token: string): Promise<ValidatedToken> {
     try {
-      const { payload } = await jose.jwtVerify(token, this.keycloakKeys, {
+      const { payload } = await jose.jwtVerify(token, await this.keycloakKeys(), {
         issuer: this.keycloakIssuer,
         // Keycloak's default access token carries aud: 'account', so an audience
         // check is opt-in via KEYCLOAK_AUDIENCE rather than assumed. Left unset,
@@ -161,7 +170,7 @@ export class TokenService implements OnModuleInit {
       });
 
       const subjectId = this.findSubjectClaim(payload);
-      const roles = (payload as any).realm_access?.roles ?? [];
+      const roles = this.findRoles(payload);
       return {
         payload,
         source: 'keycloak',
@@ -174,6 +183,18 @@ export class TokenService implements OnModuleInit {
     }
   }
 
+
+  /**
+   * Roles from the configured claim: a claim name first (providers namespace
+   * custom claims as URLs, which contain dots), else a dotted path such as
+   * Keycloak's default `realm_access.roles`. A single string counts as one role.
+   */
+  private findRoles(payload: Record<string, any>): string[] {
+    const name = this.config.keycloak.rolesClaim;
+    const value = name in payload ? payload[name] : name.split('.').reduce((o: any, k) => o?.[k], payload);
+    if (typeof value === 'string') return [value];
+    return Array.isArray(value) ? value.filter((r) => typeof r === 'string') : [];
+  }
 
   /**
    * The holder's registry key from the token, tolerant of naming style.

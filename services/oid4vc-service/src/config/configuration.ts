@@ -214,22 +214,28 @@ export interface Oid4vcConfig {
     issuers: string[];
   };
   /**
-   * Keycloak-as-authorization-server, enabling wallet self-service issuance.
+   * An external OpenID Connect provider as the authorization server, enabling
+   * wallet self-service issuance. Any provider that issues JWT access tokens
+   * works (Keycloak, Entra ID, Okta, Auth0, Cognito, a national eID, ...).
    *
-   * When `keycloak.enabled`, issuer metadata advertises the Keycloak realm as the
-   * authorization server, the wallet runs authorization_code + PKCE against
-   * Keycloak directly (so this service implements no /authorize and no consent
-   * UI), and the credential endpoint accepts Keycloak-issued access tokens —
-   * sourcing claims from the registry record named by the token rather than from
-   * anything the caller sends.
+   * When `keycloak.enabled`, issuer metadata advertises the provider as the
+   * authorization server, the wallet runs authorization_code + PKCE against it
+   * directly (so this service implements no /authorize and no consent UI), and
+   * the credential endpoint accepts its access tokens — sourcing claims from the
+   * registry record named by the token rather than from anything the caller
+   * sends. (The key is still called `keycloak` because that is where it began.)
+   *
+   * Configure with OIDC_ISSUER (+ optional OIDC_JWKS_URI), or for Keycloak with
+   * the older KEYCLOAK_PUBLIC_URL / KEYCLOAK_INTERNAL_URL / KEYCLOAK_REALM.
    */
   keycloak: {
     enabled: boolean;
-    /** Browser-facing base, e.g. https://host/auth. Published in metadata. */
-    publicUrl: string;
-    /** In-cluster base for JWKS fetches. Defaults to publicUrl. */
-    internalUrl: string;
-    realm: string;
+    /** The provider's `iss`, published in metadata as the authorization server. */
+    issuer: string;
+    /** Where to fetch the provider's keys. Empty: read `jwks_uri` from discovery. */
+    jwksUri: string;
+    /** Claim holding the roles: a claim name, or a dotted path into the token. */
+    rolesClaim: string;
     /** Token claim carrying the subject's registry key. */
     subjectClaim: string;
     /** Expected `aud`; empty accepts any audience (Keycloak's default is azp-only). */
@@ -241,7 +247,7 @@ export interface Oid4vcConfig {
    *
    * Matters for wallet-driven issuance: a wallet showing a directory of issuers
    * has nothing but this to label the entry, and falls back to the bare
-   * hostname without it — so the citizen is asked to pick "98.70.36.106.sslip.io"
+   * hostname without it — so the citizen is asked to pick "issuer.example.org"
    * rather than "National Identity Authority". Empty name omits `display`
    * entirely rather than publishing a blank one.
    */
@@ -377,24 +383,15 @@ export const loadConfig = (): Oid4vcConfig => ({
       .filter(Boolean),
   },
   keycloak: {
-    // Presence of a URL is the switch: there is no separate enable flag to get
-    // out of sync with it.
-    enabled: Boolean(process.env.KEYCLOAK_PUBLIC_URL),
-    publicUrl: (process.env.KEYCLOAK_PUBLIC_URL || '').replace(/\/$/, ''),
-    internalUrl: (
-      process.env.KEYCLOAK_INTERNAL_URL ||
-      process.env.KEYCLOAK_PUBLIC_URL ||
-      ''
-    ).replace(/\/$/, ''),
-    realm: process.env.KEYCLOAK_REALM || 'sunbird-rc',
+    ...oidcProvider(),
     // No default. This is a DOMAIN field name — which claim carries the holder's
     // registry key is a property of the deployment's realm, not of this service.
     // A default here (it used to be `farmerId`) also silently backfilled
     // registrySources.subjectKey below, so an unconfigured deployment searched a
     // borrowed field name and reported "no record found" instead of naming the
     // variable it was missing.
-    subjectClaim: process.env.KEYCLOAK_SUBJECT_CLAIM || '',
-    audience: process.env.KEYCLOAK_AUDIENCE || '',
+    subjectClaim: process.env.OIDC_SUBJECT_CLAIM || process.env.KEYCLOAK_SUBJECT_CLAIM || '',
+    audience: process.env.OIDC_AUDIENCE || process.env.KEYCLOAK_AUDIENCE || '',
   },
   issuerDisplay: {
     name: (process.env.ISSUER_DISPLAY_NAME || '').trim(),
@@ -409,7 +406,7 @@ export const loadConfig = (): Oid4vcConfig => ({
     // entity name and reporting "no record found".
     subjectEntity: process.env.REGISTRY_SUBJECT_ENTITY || '',
     subjectKey:
-      process.env.REGISTRY_SUBJECT_KEY || process.env.KEYCLOAK_SUBJECT_CLAIM || '',
+      process.env.REGISTRY_SUBJECT_KEY || process.env.OIDC_SUBJECT_CLAIM || process.env.KEYCLOAK_SUBJECT_CLAIM || '',
     subjectScopeField: (process.env.REGISTRY_SUBJECT_SCOPE_FIELD || '').trim(),
     subjectScopeValue: (process.env.REGISTRY_SUBJECT_SCOPE_VALUE || '').trim(),
     related: parseRelated(process.env.REGISTRY_RELATED_ENTITIES || ''),
@@ -442,3 +439,29 @@ export const loadConfig = (): Oid4vcConfig => ({
 });
 
 export const CONFIG = Symbol('OID4VC_CONFIG');
+
+/**
+ * The OIDC provider's issuer and key location. OIDC_ISSUER names any provider;
+ * the KEYCLOAK_* variables remain as a shorthand that builds Keycloak's realm
+ * URLs. Presence of an issuer is the switch: there is no separate enable flag to
+ * get out of sync with it.
+ */
+function oidcProvider() {
+  const trim = (v?: string) => (v || '').trim().replace(/\/+$/, '');
+  const issuer = trim(process.env.OIDC_ISSUER);
+  const rolesClaim = (process.env.OIDC_ROLES_CLAIM || 'realm_access.roles').trim();
+  if (issuer) {
+    return { enabled: true, issuer, jwksUri: trim(process.env.OIDC_JWKS_URI), rolesClaim };
+  }
+  const kcPublic = trim(process.env.KEYCLOAK_PUBLIC_URL);
+  if (!kcPublic) return { enabled: false, issuer: '', jwksUri: '', rolesClaim };
+  const realm = process.env.KEYCLOAK_REALM || 'sunbird-rc';
+  // `iss` is the browser-facing URL; keys may be fetched in-cluster.
+  const kcInternal = trim(process.env.KEYCLOAK_INTERNAL_URL) || kcPublic;
+  return {
+    enabled: true,
+    issuer: `${kcPublic}/realms/${realm}`,
+    jwksUri: trim(process.env.OIDC_JWKS_URI) || `${kcInternal}/realms/${realm}/protocol/openid-connect/certs`,
+    rolesClaim,
+  };
+}

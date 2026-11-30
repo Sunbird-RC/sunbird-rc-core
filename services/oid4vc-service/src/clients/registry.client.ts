@@ -101,7 +101,7 @@ export class RegistryClient {
     if (!subjectEntity || !subjectKey) {
       throw new Error(
         'registry claim sources are not configured: set REGISTRY_SUBJECT_ENTITY and ' +
-          'REGISTRY_SUBJECT_KEY (or KEYCLOAK_SUBJECT_CLAIM) to the entity and field ' +
+          'REGISTRY_SUBJECT_KEY (or OIDC_SUBJECT_CLAIM / KEYCLOAK_SUBJECT_CLAIM) to the entity and field ' +
           'holding the subject record',
       );
     }
