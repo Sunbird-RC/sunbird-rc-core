@@ -19,7 +19,7 @@ describeKeyProviderContract(
     cleanup: async (refs) => {
       const { KeyClient } = await import('@azure/keyvault-keys');
       const { DefaultAzureCredential } = await import('@azure/identity');
-      const client = new KeyClient(process.env.AZURE_KEYVAULT_URL!, new DefaultAzureCredential());
+      const client = new KeyClient(process.env.KEY_PROVIDER_URL!, new DefaultAzureCredential());
       await Promise.all(refs.map((r) => client.beginDeleteKey(r).catch(() => undefined)));
     },
   },

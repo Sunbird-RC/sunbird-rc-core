@@ -83,29 +83,29 @@ describe('key provider factory', () => {
   });
 
   describe('azure-keyvault settings', () => {
-    const base = { KEY_PROVIDER: 'azure-keyvault', AZURE_KEYVAULT_URL: 'https://rc-keys.vault.azure.net/' };
-    const secret = { ...base, AZURE_AUTH_METHOD: 'client-secret', AZURE_TENANT_ID: 't', AZURE_CLIENT_ID: 'c', AZURE_CLIENT_SECRET: 's' };
+    const base = { KEY_PROVIDER: 'azure-keyvault', KEY_PROVIDER_URL: 'https://rc-keys.vault.azure.net/' };
+    const secret = { ...base, KEY_PROVIDER_AUTH_METHOD: 'client-secret', AZURE_TENANT_ID: 't', AZURE_CLIENT_ID: 'c', AZURE_CLIENT_SECRET: 's' };
 
     it('builds the provider with client-secret or managed-identity login', async () => {
       expect((await createKeyProvider(secret as any)).name).toBe('azure-keyvault');
-      expect((await createKeyProvider({ ...base, AZURE_AUTH_METHOD: 'managed-identity' } as any)).name).toBe('azure-keyvault');
+      expect((await createKeyProvider({ ...base, KEY_PROVIDER_AUTH_METHOD: 'managed-identity' } as any)).name).toBe('azure-keyvault');
     });
     it('uses HSM keys by default and software keys when asked', () => {
       expect(azureKeyVaultSettings(secret as any)).toMatchObject({ vaultUrl: 'https://rc-keys.vault.azure.net/', hsm: true, authMethod: 'client-secret' });
-      expect(azureKeyVaultSettings({ ...secret, AZURE_KEY_PROTECTION: 'software' } as any).hsm).toBe(false);
+      expect(azureKeyVaultSettings({ ...secret, KEY_PROTECTION: 'software' } as any).hsm).toBe(false);
     });
     it('rejects missing or invalid settings', () => {
-      expect(() => azureKeyVaultSettings({ ...secret, AZURE_KEYVAULT_URL: '' } as any)).toThrow('AZURE_KEYVAULT_URL is required');
-      expect(() => azureKeyVaultSettings({ ...secret, AZURE_KEYVAULT_URL: 'http://rc-keys.vault.azure.net' } as any))
-        .toThrow('AZURE_KEYVAULT_URL must be an https URL');
-      expect(() => azureKeyVaultSettings({ ...secret, AZURE_KEY_PROTECTION: 'hardware' } as any))
-        .toThrow("AZURE_KEY_PROTECTION must be 'hsm' or 'software'");
+      expect(() => azureKeyVaultSettings({ ...secret, KEY_PROVIDER_URL: '' } as any)).toThrow('KEY_PROVIDER_URL is required');
+      expect(() => azureKeyVaultSettings({ ...secret, KEY_PROVIDER_URL: 'http://rc-keys.vault.azure.net' } as any))
+        .toThrow('KEY_PROVIDER_URL must be an https URL');
+      expect(() => azureKeyVaultSettings({ ...secret, KEY_PROTECTION: 'hardware' } as any))
+        .toThrow("KEY_PROTECTION must be 'hsm' or 'software'");
       expect(() => azureKeyVaultSettings(base as any))
-        .toThrow("AZURE_AUTH_METHOD must be 'client-secret' or 'managed-identity'");
+        .toThrow("KEY_PROVIDER_AUTH_METHOD must be 'client-secret' or 'managed-identity'");
       expect(() => azureKeyVaultSettings({ ...secret, AZURE_CLIENT_SECRET: '' } as any)).toThrow('AZURE_CLIENT_SECRET is required');
     });
     it('rejects software keys on Managed HSM', () => {
-      expect(() => azureKeyVaultSettings({ ...secret, AZURE_KEYVAULT_URL: 'https://rc.managedhsm.azure.net', AZURE_KEY_PROTECTION: 'software' } as any))
+      expect(() => azureKeyVaultSettings({ ...secret, KEY_PROVIDER_URL: 'https://rc.managedhsm.azure.net', KEY_PROTECTION: 'software' } as any))
         .toThrow('Managed HSM only holds HSM keys');
     });
   });

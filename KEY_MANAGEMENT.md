@@ -26,9 +26,9 @@ VAULT_TRANSIT_MOUNT=transit    # optional
 
 ```bash
 KEY_PROVIDER=azure-keyvault
-AZURE_KEYVAULT_URL=https://<name>.vault.azure.net   # Managed HSM: https://<name>.managedhsm.azure.net
-AZURE_KEY_PROTECTION=hsm        # hsm (Premium, Managed HSM) or software (Standard)
-AZURE_AUTH_METHOD=client-secret # or managed-identity
+KEY_PROVIDER_URL=https://<name>.vault.azure.net # Managed HSM: https://<name>.managedhsm.azure.net
+KEY_PROTECTION=hsm              # hsm (Premium, Managed HSM) or software (Standard)
+KEY_PROVIDER_AUTH_METHOD=client-secret # or managed-identity
 AZURE_TENANT_ID=<tenant-id>     # client-secret only
 AZURE_CLIENT_ID=<app-id>        # client-secret; managed identity only if user-assigned
 AZURE_CLIENT_SECRET=<secret>    # client-secret only; keep in a secret store

@@ -58,23 +58,23 @@ export interface AzureKeyVaultSettings {
 
 // Key Vault Standard (software keys), Premium (HSM keys) and Managed HSM share one API; see DEC-12 for login.
 export function azureKeyVaultSettings(env: NodeJS.ProcessEnv): AzureKeyVaultSettings {
-  const vaultUrl = required(env, 'AZURE_KEYVAULT_URL');
+  const vaultUrl = required(env, 'KEY_PROVIDER_URL');
   let host: string;
   try {
     const url = new URL(vaultUrl);
     if (url.protocol !== 'https:') throw new Error();
     host = url.hostname;
   } catch {
-    throw new Error(`AZURE_KEYVAULT_URL must be an https URL, got '${vaultUrl}'`);
+    throw new Error(`KEY_PROVIDER_URL must be an https URL, got '${vaultUrl}'`);
   }
-  const protection = (env.AZURE_KEY_PROTECTION || 'hsm').trim();
+  const protection = (env.KEY_PROTECTION || 'hsm').trim();
   if (!['hsm', 'software'].includes(protection)) {
-    throw new Error(`AZURE_KEY_PROTECTION must be 'hsm' or 'software', got '${protection}'`);
+    throw new Error(`KEY_PROTECTION must be 'hsm' or 'software', got '${protection}'`);
   }
   if (host.includes('.managedhsm.') && protection === 'software') {
-    throw new Error('AZURE_KEY_PROTECTION=software is not possible: Managed HSM only holds HSM keys');
+    throw new Error('KEY_PROTECTION=software is not possible: Managed HSM only holds HSM keys');
   }
-  const authMethod = (env.AZURE_AUTH_METHOD || '').trim();
+  const authMethod = (env.KEY_PROVIDER_AUTH_METHOD || '').trim();
   const settings = { vaultUrl, hsm: protection === 'hsm' };
   switch (authMethod) {
     case 'client-secret':
@@ -88,7 +88,7 @@ export function azureKeyVaultSettings(env: NodeJS.ProcessEnv): AzureKeyVaultSett
     case 'managed-identity':
       return { ...settings, authMethod, clientId: env.AZURE_CLIENT_ID?.trim() || undefined };
     default:
-      throw new Error(`AZURE_AUTH_METHOD must be 'client-secret' or 'managed-identity', got '${authMethod}'`);
+      throw new Error(`KEY_PROVIDER_AUTH_METHOD must be 'client-secret' or 'managed-identity', got '${authMethod}'`);
   }
 }
 
