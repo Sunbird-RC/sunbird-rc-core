@@ -789,6 +789,19 @@ export class Oid4vciService {
       // its first listed format and answer a vct request with an LDP credential.
       if (cfg) derivedFormat = 'vc+sd-jwt';
     }
+    // W3C formats name the credential by its type list in credential_definition
+    // (draft 13, sent by Inji-SDK wallets with no configuration id). Issued
+    // types are ['VerifiableCredential', <schema name>].
+    const requestedTypes: unknown = body?.credential_definition?.type;
+    if (!cfg && Array.isArray(requestedTypes)) {
+      const w3c = ['ldp_vc', 'jwt_vc_json'];
+      cfg = configs.find(
+        (c) =>
+          requestedTypes.includes(c.name) &&
+          c.formats.some((f) => w3c.includes(f) && (!requestedFormat || f === requestedFormat)),
+      );
+      if (cfg) derivedFormat = requestedFormat && w3c.includes(requestedFormat) ? requestedFormat : cfg.formats.find((f) => w3c.includes(f));
+    }
     // Last resort, and ONLY when the request named nothing at all: with a single
     // credential type there is no ambiguity about what was meant.
     //
@@ -799,7 +812,7 @@ export class Oid4vciService {
     // Deliberately not applied when the request DID name an id or vct that did
     // not match. Falling back then would hand the holder a different credential
     // from the one they asked for, silently — worse than a clear error.
-    const identifiedSomething = Boolean(requestedId || body?.vct);
+    const identifiedSomething = Boolean(requestedId || body?.vct || Array.isArray(requestedTypes));
     if (!cfg && !identifiedSomething) {
       const candidates = requestedFormat
         ? configs.filter((c) => c.formats.includes(requestedFormat))

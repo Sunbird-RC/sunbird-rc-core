@@ -154,6 +154,29 @@ describe('Oid4vciService wallet self-service issuance', () => {
     });
   }
 
+  it('resolves an ldp_vc request identified only by credential_definition.type', async () => {
+    // The Inji SDK sends {format, credential_definition:{type, @context}} and no
+    // configuration id or vct. With two ldp_vc types published, the type list is
+    // what says which one is meant.
+    const farmer = (await schema.getOid4vciConfigs())[0];
+    schema.getOid4vciConfigs.mockResolvedValue([
+      { ...farmer, formats: ['ldp_vc'] },
+      { ...farmer, schemaId: 'did:schema:other', name: 'Other Credential', formats: ['ldp_vc'] },
+    ]);
+    tokens.validateAccessToken.mockResolvedValue(keycloakToken('FRM-000123'));
+    registry.subjectSources.mockResolvedValue(asSources(RAVI));
+    const service = makeService();
+
+    await requestCredential(service, {
+      format: 'ldp_vc',
+      credential_definition: { type: ['VerifiableCredential', 'Farmer Land Holding Credential'] },
+    });
+
+    const issued = credentials.issue.mock.calls[0][0];
+    expect(issued.credentialSchemaId).toBe(SCHEMA_ID);
+    expect(issued.credential.type).toEqual(['VerifiableCredential', 'Farmer Land Holding Credential']);
+  });
+
   it('issues from the registry record named by the token', async () => {
     tokens.validateAccessToken.mockResolvedValue(keycloakToken('FRM-000123'));
     registry.subjectSources.mockResolvedValue(asSources(RAVI));
