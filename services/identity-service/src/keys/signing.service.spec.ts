@@ -53,7 +53,9 @@ describe('SigningService', () => {
     await t.signing.createKey({ keyId: `${did}#audit`, did, algorithm: 'Ed25519' });
     const spy = jest.spyOn(prisma.signingAuditLog, 'create').mockRejectedValueOnce(new Error('db down'));
     await expect(t.signing.sign(`${did}#audit`, data, 'ldp_vc')).rejects.toThrow();
-    spy.mockRestore();
+    expect(spy).toHaveBeenCalled();
+    // No mockRestore(): the rejection is one-off, and with the in-memory Prisma fake the spy is the table's own
+    // jest.fn, so restoring it would wipe its implementation and later audit writes would store nothing.
   });
 
   it('audits FAILED and returns 500 when the key provider fails (e.g. Vault sealed or unreachable)', async () => {
@@ -63,6 +65,16 @@ describe('SigningService', () => {
     const rows = await prisma.signingAuditLog.findMany({ where: { keyId: `${did}#down` } });
     expect(rows[rows.length - 1]).toMatchObject({ outcome: 'FAILED' });
     expect(rows[rows.length - 1].error).toContain('Vault is sealed');
+  });
+
+  it('returns a generic 500 when the key provider fails to create a key, without its error details', async () => {
+    const detail = "Caller is not authorized. Resource: '/subscriptions/0000/resourcegroups/rg/providers/microsoft.keyvault/vaults/kv'";
+    jest.spyOn(t.provider, 'createKey').mockRejectedValueOnce(new Error(detail));
+    const err = await t.signing.createKey({ keyId: `${did}#nocreate`, did, algorithm: 'P-256' }).catch((e) => e);
+    expect(err).toBeInstanceOf(InternalServerErrorException);
+    expect(err.message).toBe('Key creation failed');
+    expect(JSON.stringify(err.getResponse())).not.toContain('subscriptions');
+    expect(await t.registry.findById(`${did}#nocreate`)).toBeNull();
   });
 
   it('refuses REVOKED keys', async () => {

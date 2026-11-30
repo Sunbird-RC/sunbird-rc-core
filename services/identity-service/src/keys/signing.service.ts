@@ -32,7 +32,14 @@ export class SigningService {
 
   async createKey(p: { keyId: string; did: string; algorithm: KeyAlgorithm; authority?: string | null }): Promise<JWK> {
     const keyRef = KeyRegistryService.buildKeyRef(p.authority);
-    const jwk = await this.provider.createKey(keyRef, p.algorithm);
+    let jwk: JWK;
+    try {
+      jwk = await this.provider.createKey(keyRef, p.algorithm);
+    } catch (err) {
+      // Provider errors can name cloud resources (e.g. Azure subscription, resource group, app id): log them, don't return them.
+      this.logger.error(`Creating key ${p.keyId} via ${this.provider.name} failed: ${err}`);
+      throw new InternalServerErrorException('Key creation failed');
+    }
     try {
       await this.registry.register({
         id: p.keyId, did: p.did, provider: this.provider.name, keyRef, algorithm: p.algorithm, authority: p.authority ?? null,

@@ -107,7 +107,7 @@ describe('DidService', () => {
   it('fails without storing a DID when the key provider cannot create the key', async () => {
     jest.spyOn(t.provider, 'createKey').mockRejectedValueOnce(new Error('key provider down'));
     doc.id = `did:c4gt:provider-down-${Date.now()}`;
-    await expect(service.generateDID(doc)).rejects.toThrow('key provider down');
+    await expect(service.generateDID(doc)).rejects.toThrow('Key creation failed');
     expect(await prisma.identity.findUnique({ where: { id: doc.id } })).toBeNull();
   });
 
