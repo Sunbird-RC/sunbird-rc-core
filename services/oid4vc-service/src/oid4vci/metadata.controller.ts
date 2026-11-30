@@ -25,6 +25,15 @@ export class MetadataController {
     return this.tokens.asMetadata();
   }
 
+  // Same document at the RFC 8414 name: OID4VCI wallets and the OIDF conformance
+  // suite fetch AS metadata from /.well-known/oauth-authorization-server. A separate
+  // method (not a second path on asMetadata) keeps Swagger operationIds unique.
+  @ApiOperation({ summary: 'OAuth 2.0 AS metadata, RFC 8414 path (same document as openid-configuration)' })
+  @Get('oauth-authorization-server')
+  oauthAuthorizationServerMetadata() {
+    return this.tokens.asMetadata();
+  }
+
   @ApiOperation({ summary: 'Public JWKS (proxied from identity-service)' })
   @Get('jwks.json')
   jwks() {
