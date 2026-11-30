@@ -14,28 +14,13 @@ identity-service signs credentials with issuer keys kept in a key management sys
 
 ```bash
 VAULT_BASE_URL=http://vault:8200/v1
-VAULT_TOKEN=<token>            # sign-only token (see below), never the root token
+VAULT_TOKEN=<token>
 VAULT_TRANSIT_MOUNT=transit    # optional
 ```
 
-identity-service gets a sign-only token: it can create keys and sign, nothing else, and is valid for 10 years. The root token stays in `keys.txt` for admin work.
+**Docker Compose:** `setup_vault.sh` or `enable-v2.sh` enables Transit and writes `VAULT_TOKEN` to `.env`.
 
-**Docker Compose:** `setup_vault.sh` or `enable-v2.sh` enables Transit and writes the token to `.env`. To create it for an existing setup, run `./vault-identity-token.sh`.
-
-**Kubernetes:** run once with the root token and store the output as a Kubernetes Secret:
-
-```bash
-cat > identity-signer.hcl <<'EOF'
-path "transit/keys/+"          { capabilities = ["create", "update", "read"] }
-path "transit/sign/+"          { capabilities = ["update"] }
-path "transit/sign/+/sha2-256" { capabilities = ["update"] }
-EOF
-vault auth tune -max-lease-ttl=87600h token/
-vault policy write identity-signer identity-signer.hcl
-vault token create -policy=identity-signer -ttl=87600h -field=token   # -> Kubernetes Secret -> VAULT_TOKEN
-```
-
-If the token leaks, revoke it (`vault token revoke <token>`) and issue a new one.
+**Kubernetes:** enable Transit once (`vault secrets enable transit`) and store the token as a Kubernetes Secret.
 
 ## 3. Azure Key Vault / Managed HSM
 
@@ -93,5 +78,5 @@ Set `KEY_PROVIDER=custom` and `KEY_PROVIDER_MODULE=/absolute/path/provider.js`. 
 | `... is required` | Set the named variable |
 | `does not support: Ed25519` | Azure: `REQUIRED_KEY_ALGORITHMS=P-256` |
 | `Default key type ... is not supported` | Azure: `SIGNING_ALGORITHM=JsonWebSignature2020` |
-| `403` when creating a DID | Vault: token lacks the policy or was revoked. Azure: role not assigned |
+| `403` when creating a DID | Vault: token invalid or Transit not enabled. Azure: role not assigned |
 | Fails after Vault restart | Unseal Vault |
