@@ -66,6 +66,7 @@ interface OfferSession {
   docType?: string;
   namespace?: string;
   elementMapping?: Record<string, { namespace: string; elementIdentifier: string }>;
+  disclosable?: string[];
 }
 
 // Core OID4VCI orchestration. Owns short-lived session state (offers, codes,
@@ -149,13 +150,14 @@ export class Oid4vciService {
           scope: slugifyVct(cfg.name),
           cryptographic_binding_methods_supported: ['did:web', 'did:key', 'jwk'],
           credential_signing_alg_values_supported: isMdoc ? ['ES256'] : ['ES256', 'Ed25519Signature2020'],
-          proof_types_supported: { jwt: { proof_signing_alg_values_supported: ['ES256'] } },
-          // vct MUST be a URI if it contains a ':', and — found live against
-          // walt.id's wallet — some wallets resolve EVERY vct as a URL
-          // regardless of that spec carve-out, so a bare display name like
-          // "National Identity Credential" crashes them ("Illegal character
-          // in path" on the space). normalizeVct() turns any non-URI schema
-          // name into `<publicUrl>/vct/<slug>`, which vct.controller.ts then
+          proof_types_supported: {
+            jwt: { proof_signing_alg_values_supported: isMdoc ? ['ES256'] : ['ES256', 'EdDSA'] },
+          },
+          // vct MUST be a URI if it contains a ':', and some wallets resolve
+          // EVERY vct as a URL regardless of that spec carve-out, so a bare
+          // display name like "National Identity Credential" crashes them on
+          // the embedded space. normalizeVct() turns any non-URI schema name
+          // into `<publicUrl>/vct/<slug>`, which vct.controller.ts then
           // actually serves as SD-JWT VC Type Metadata.
           ...(format === 'vc+sd-jwt' ? { vct: normalizeVct(cfg.vct, this.config.publicUrl) } : {}),
           // Same locale requirement as the vct document — see withDisplayLocale.
@@ -465,6 +467,7 @@ export class Oid4vciService {
       docType: cfg.mdoc?.docType,
       namespace: cfg.mdoc?.namespace,
       elementMapping: cfg.mdoc?.elementMapping,
+      disclosable: cfg.disclosable,
     };
     await this.store.set(`oid4vc:offer:${id}`, session, this.config.ttl.offer);
     // Index by pre-auth code for the token endpoint.
@@ -654,7 +657,8 @@ export class Oid4vciService {
     }
 
     // Verify holder proof-of-possession.
-    const proofJwt = body?.proof?.jwt;
+    // Draft wallets send `proof.jwt`; OID4VCI 1.0 sends `proofs.jwt[]` (only the first proof is used).
+    const proofJwt = body?.proof?.jwt ?? body?.proofs?.jwt?.[0];
     if (!proofJwt) throw new BadRequestException('Missing proof.jwt');
     // Nonce inside the proof must be a live, single-use c_nonce.
     const proofClaims = this.decodeJwtClaims(proofJwt);
@@ -693,7 +697,8 @@ export class Oid4vciService {
       popResult.holderJwk,
       popResult.holderKid,
     );
-    return { credential, c_nonce: await this.issueNonce(), format: session.format };
+    // `credentials[]` is the OID4VCI 1.0 shape; `credential` is kept for draft wallets.
+    return { credential, credentials: [{ credential }], c_nonce: await this.issueNonce(), format: session.format };
   }
 
   /**
@@ -1004,7 +1009,7 @@ export class Oid4vciService {
     }
     const credential = await this.issueForSession(session, txn.holderDid, txn.holderJwk, txn.holderKid);
     await this.store.del(`oid4vc:deferred:${txId}`);
-    return { credential, format: session.format };
+    return { credential, credentials: [{ credential }], format: session.format };
   }
 
   async notification(authHeader: string | undefined, body: Record<string, any>) {
@@ -1085,7 +1090,16 @@ export class Oid4vciService {
       ...(session.format === 'mso_mdoc'
         ? { docType: session.docType, namespaces: this.buildMdocNamespaces(session) }
         : {}),
+      ...(session.disclosable?.length ? { disclosable: session.disclosable } : {}),
     });
+
+    if (Array.isArray(res.credential?.['@context'])) {
+      res.credential['@context'] = res.credential['@context'].map((entry: string) =>
+        typeof entry === 'string' && entry.startsWith(this.config.internalUrl)
+          ? entry.replace(this.config.internalUrl, this.config.publicUrl)
+          : entry,
+      );
+    }
     return res.credential;
   }
 
