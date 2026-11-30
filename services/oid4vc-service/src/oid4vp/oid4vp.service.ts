@@ -244,6 +244,25 @@ export class Oid4vpService {
       }
     }
 
+    // The wallet may answer with an error instead of a presentation (OpenID4VP
+    // error response), e.g. access_denied when the holder declines. That is a
+    // complete, valid answer: record it as the wallet's error and acknowledge
+    // it, rather than failing it as a malformed presentation.
+    if (body.error && !body.vp_token) {
+      const code = /^[A-Za-z0-9_.-]{1,64}$/.test(String(body.error)) ? String(body.error) : 'invalid_wallet_error';
+      const description =
+        typeof body.error_description === 'string' ? body.error_description.slice(0, 180) : '';
+      const result = {
+        verified: false,
+        checks: {},
+        walletError: code,
+        error: description ? `${code}: ${description}` : code,
+      };
+      await this.store.set(key, { ...txn, status: 'failed', result }, this.config.ttl.vpTxn);
+      this.logger.log(`VP transaction answered with wallet error: ${code}`);
+      return { redirect_uri: null, status: 'ok' };
+    }
+
     const checks: Record<string, string> = {};
     try {
       if (!body.vp_token) throw new Error('missing vp_token');
@@ -429,6 +448,9 @@ export class Oid4vpService {
         domain: txn.clientId,
       });
       const vcChecks = verifyRes?.checks?.[0] || {};
+      // Before the proof: an expired credential can also fail proof
+      // verification, and "expired" is the reason the holder can act on.
+      this.assertNotExpired(vcChecks, checks);
       if (vcChecks.proof !== 'OK') {
         throw new Error('SD-JWT+KB presentation invalid (signature, nonce, or audience)');
       }
@@ -439,6 +461,7 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
       checks.revocation = 'OK';
+      checks.expiry = 'OK';
 
       // Claim reconstruction is independent of the trust check above —
       // extractCredentials() already tolerates a trailing KB-JWT segment
@@ -559,6 +582,9 @@ export class Oid4vpService {
         const verifyRes = await this.credentials.verify(vc.raw);
         const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
         const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
+        // Before the proof: the VC library also fails the proof of an expired
+        // credential, and "expired" is the reason the holder can act on.
+        this.assertNotExpired(verifyRes?.checks?.[0], checks);
         if (!proofOk) throw new Error('embedded VC signature invalid');
         if (!notRevoked) throw new Error('embedded VC revoked');
 
@@ -581,6 +607,7 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
       checks.revocation = 'OK';
+      checks.expiry = 'OK';
       return { presented, holderDid: entryHolderDid };
     }
 
@@ -622,6 +649,9 @@ export class Oid4vpService {
       const verifyRes = await this.credentials.verify(vc.raw);
       const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
       const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
+      // Before the proof: the VC library also fails the proof of an expired
+      // credential, and "expired" is the reason the holder can act on.
+      this.assertNotExpired(verifyRes?.checks?.[0], checks);
       if (!proofOk) throw new Error('embedded VC signature invalid');
       if (!notRevoked) throw new Error('embedded VC revoked');
 
@@ -629,11 +659,22 @@ export class Oid4vpService {
       if (!subjectId || subjectId !== holderDid) {
         throw new Error('holder binding failed: missing or mismatched subject id');
       }
-      presented.push({ types: vc.types, vct: vc.vct, format: vc.format, claims: vc.claims });
+      presented.push({
+        types: vc.types,
+        vct: vc.vct,
+        format: vc.format,
+        claims: vc.claims,
+        // The whole (verified) credential, so a PEX field can reach `type`/`issuer`.
+        credential: vc.raw,
+        // The holder's VP signature and this credential's issuer signature, for
+        // verifiers enforcing an algorithm allowlist — same purpose as SD-JWT's.
+        algs: [...new Set([...this.ldpProofAlgs(proof), ...this.ldpProofAlgs(vc.raw?.proof)])],
+      });
     }
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
     checks.revocation = 'OK';
+    checks.expiry = 'OK';
     return { presented, holderDid };
   }
 
@@ -717,6 +758,50 @@ export class Oid4vpService {
    * so a relying party can apply an algorithm allowlist, which it otherwise
    * cannot do: `alg` lives in the JWS header and never reaches the claim set.
    */
+  /**
+   * The signature algorithm(s) behind a Data Integrity proof, as JOSE `alg`
+   * names so one allowlist covers SD-JWT and ldp_vc alike.
+   *
+   * JsonWebSignature2020 carries a JWS, whose header names the alg. The other
+   * suites fix their algorithm by name. An unrecognised suite is reported as
+   * its own type rather than omitted: omitting it would leave only the other
+   * signature's alg on the result, and an allowlist would approve a
+   * presentation whose credential signature it never saw.
+   */
+  private ldpProofAlgs(proof: any): string[] {
+    const proofs = Array.isArray(proof) ? proof : proof ? [proof] : [];
+    const SUITE_ALG: Record<string, string> = {
+      Ed25519Signature2018: 'EdDSA',
+      Ed25519Signature2020: 'EdDSA',
+      RsaSignature2018: 'RS256',
+      EcdsaSecp256k1Signature2019: 'ES256K',
+    };
+    return proofs.map((p: any) => {
+      if (p?.type === 'JsonWebSignature2020' && typeof p.jws === 'string') {
+        try {
+          const alg = jose.decodeProtectedHeader(p.jws)?.alg;
+          if (typeof alg === 'string') return alg;
+        } catch {
+          // fall through: reported as the suite name, which no allowlist approves
+        }
+      }
+      return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
+    });
+  }
+
+  /**
+   * Refuses a credential past its expirationDate (SD-JWT `exp`), as reported by
+   * credentials-service. Recorded as its own check so a relying party can tell
+   * "expired" from a bad signature: e.g. a minor's "not over 18" issued until
+   * their 18th birthday.
+   */
+  private assertNotExpired(vcCheck: any, checks: Record<string, string>): void {
+    if (vcCheck?.expired === 'NOK') {
+      checks.expiry = 'NOK';
+      throw new Error('credential expired');
+    }
+  }
+
   private presentationAlgs(sdJwt: string): string[] {
     const parts = String(sdJwt).split('~');
     const jws = parts[0];
