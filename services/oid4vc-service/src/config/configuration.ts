@@ -192,15 +192,10 @@ export interface Oid4vcConfig {
    * Refuse a presentation that discloses more than the DCQL query asked for,
    * instead of dropping the surplus and answering normally.
    *
-   * ON by default, unlike the flag above. That one widens what a wallet is shown
-   * and could surprise an existing deployment, so it opts in; this one closes a
-   * gap between what a verifier receives and what it can claim to have received,
-   * and defaulting it off would ship the weaker guarantee to everyone who does
-   * not know to look for it.
-   *
-   * Set REJECT_UNREQUESTED_DISCLOSURES=false to restore the previous behaviour —
-   * useful when testing against a wallet that over-discloses and you need to see
-   * the rest of the flow before fixing it.
+   * OFF by default (opt in with REJECT_UNREQUESTED_DISCLOSURES=true), so an
+   * existing deployment whose wallets over-disclose keeps working after an
+   * upgrade. New deployments should turn it on: it closes the gap between what
+   * a verifier receives and what it can claim to have received.
    */
   rejectUnrequestedDisclosures: boolean;
   oid4vpEnabled: boolean;
@@ -349,7 +344,7 @@ export const loadConfig = (): Oid4vcConfig => ({
   redisUrl: process.env.REDIS_URL || 'redis://localhost:6379',
   issuerDid: process.env.ISSUER_DID || '',
   advertiseOwnCredentialsOnly: process.env.ADVERTISE_OWN_CREDENTIALS_ONLY === 'true',
-  rejectUnrequestedDisclosures: process.env.REJECT_UNREQUESTED_DISCLOSURES !== 'false',
+  rejectUnrequestedDisclosures: process.env.REJECT_UNREQUESTED_DISCLOSURES === 'true',
   oid4vpEnabled: process.env.OID4VP_ENABLED !== 'false',
   draft13CompatMode: process.env.DRAFT13_COMPAT_MODE === 'true',
   // OID4VP request-object mode. Legacy implies unsigned (the `redirect_uri`

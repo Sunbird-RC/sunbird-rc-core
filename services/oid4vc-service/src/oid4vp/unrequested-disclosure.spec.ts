@@ -18,9 +18,23 @@ jest.mock('@auth0/mdl/lib/cbor', () => ({ cborEncode: jest.fn(), DataItem: {} })
 
 import { DcqlService } from './dcql.service';
 import { Oid4vpService } from './oid4vp.service';
+import { loadConfig } from '../config/configuration';
 
 describe('rejecting disclosures the request did not ask for', () => {
   const dcql = new DcqlService();
+
+  it('is opt-in, so upgrading an existing deployment does not start refusing presentations', () => {
+    const saved = process.env.REJECT_UNREQUESTED_DISCLOSURES;
+    try {
+      delete process.env.REJECT_UNREQUESTED_DISCLOSURES;
+      expect(loadConfig().rejectUnrequestedDisclosures).toBe(false);
+      process.env.REJECT_UNREQUESTED_DISCLOSURES = 'true';
+      expect(loadConfig().rejectUnrequestedDisclosures).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.REJECT_UNREQUESTED_DISCLOSURES;
+      else process.env.REJECT_UNREQUESTED_DISCLOSURES = saved;
+    }
+  });
 
   const QUERY = {
     credentials: [
