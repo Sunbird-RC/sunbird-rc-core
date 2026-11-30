@@ -426,10 +426,84 @@ describe('CredentialsService — mocked unit branches', () => {
     });
   });
 
+  describe('verifyPresentation — Ed25519Signature2020 from a did:jwk holder (Inji SDK)', () => {
+    // The Brazil Inji SDK signs its VP with Ed25519Signature2020 using a fresh
+    // Ed25519 key expressed as did:jwk. Real keys and real signatures here: a
+    // mocked suite would prove nothing about whether a wallet's VP verifies.
+    const CLIENT_ID = 'redirect_uri:https://verifier.example/vp/response';
+
+    async function holder() {
+      const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
+      const key: any = await Ed25519VerificationKey2020.generate();
+      const jwk = key.toJwk({ publicKey: true });
+      const did = `did:jwk:${Buffer.from(JSON.stringify(jwk)).toString('base64url')}`;
+      key.id = `${did}#0`;
+      key.controller = did;
+      return { key, did };
+    }
+
+    async function signVp(service: any, signer: any, holderDid: string, { challenge = 'nonce-1', domain = CLIENT_ID } = {}) {
+      const { Ed25519Signature2020 } = await import('@digitalbazaar/ed25519-signature-2020');
+      const vc: any = await import('@digitalbazaar/vc');
+      const presentation = {
+        '@context': ['https://www.w3.org/2018/credentials/v1'],
+        type: ['VerifiablePresentation'],
+        holder: holderDid,
+      };
+      return vc.signPresentation({
+        presentation,
+        suite: new Ed25519Signature2020({ key: signer }),
+        challenge,
+        domain,
+        documentLoader: service.getDocumentLoader(undefined),
+      });
+    }
+
+    it('accepts a VP signed by the holder key, bound to this request', async () => {
+      const service = await makeService();
+      const { key, did } = await holder();
+      const vp = await signVp(service, key, did);
+      const result: any = await service.verifyCredential(vp, undefined, { challenge: 'nonce-1', domain: CLIENT_ID });
+      expect(result.errors).toBeUndefined();
+      expect(result.checks[0].proof).toBe('OK');
+    });
+
+    it('rejects a VP answering another request (challenge or domain)', async () => {
+      const service = await makeService();
+      const { key, did } = await holder();
+      const vp = await signVp(service, key, did, { challenge: 'old-nonce' });
+      const wrongChallenge: any = await service.verifyCredential(vp, undefined, { challenge: 'nonce-1', domain: CLIENT_ID });
+      expect(wrongChallenge.checks?.[0]?.proof).not.toBe('OK');
+      const vp2 = await signVp(service, key, did, { domain: 'OpenID4VP' });
+      const wrongDomain: any = await service.verifyCredential(vp2, undefined, { challenge: 'nonce-1', domain: CLIENT_ID });
+      expect(wrongDomain.checks?.[0]?.proof).not.toBe('OK');
+    });
+
+    it('rejects a VP signed by a key other than the one its did:jwk names', async () => {
+      const service = await makeService();
+      const claimed = await holder();
+      const actual = await holder();
+      actual.key.id = `${claimed.did}#0`;
+      actual.key.controller = claimed.did;
+      const vp = await signVp(service, actual.key, claimed.did);
+      const result: any = await service.verifyCredential(vp, undefined, { challenge: 'nonce-1', domain: CLIENT_ID });
+      expect(result.checks?.[0]?.proof).not.toBe('OK');
+    });
+
+    it('rejects a VP altered after signing', async () => {
+      const service = await makeService();
+      const { key, did } = await holder();
+      const vp: any = await signVp(service, key, did);
+      vp.holder = 'did:example:someone-else';
+      const result: any = await service.verifyCredential(vp, undefined, { challenge: 'nonce-1', domain: CLIENT_ID });
+      expect(result.checks?.[0]?.proof).not.toBe('OK');
+    });
+  });
+
   describe('verifyCredential — VerifiablePresentation (verifyPresentation)', () => {
     it('returns errors for an unsupported VP proof type', async () => {
       const service = await makeService();
-      const vp = { type: ['VerifiablePresentation'], proof: { type: 'Ed25519Signature2020' } };
+      const vp = { type: ['VerifiablePresentation'], proof: { type: 'BbsBlsSignature2020' } };
       const result: any = await service.verifyCredential(vp as any);
       expect(result.errors).toBeDefined();
     });

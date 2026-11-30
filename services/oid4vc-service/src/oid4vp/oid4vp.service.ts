@@ -244,6 +244,25 @@ export class Oid4vpService {
       }
     }
 
+    // The wallet may answer with an error instead of a presentation (OpenID4VP
+    // error response), e.g. access_denied when the holder declines. That is a
+    // complete, valid answer: record it as the wallet's error and acknowledge
+    // it, rather than failing it as a malformed presentation.
+    if (body.error && !body.vp_token) {
+      const code = /^[A-Za-z0-9_.-]{1,64}$/.test(String(body.error)) ? String(body.error) : 'invalid_wallet_error';
+      const description =
+        typeof body.error_description === 'string' ? body.error_description.slice(0, 180) : '';
+      const result = {
+        verified: false,
+        checks: {},
+        walletError: code,
+        error: description ? `${code}: ${description}` : code,
+      };
+      await this.store.set(key, { ...txn, status: 'failed', result }, this.config.ttl.vpTxn);
+      this.logger.log(`VP transaction answered with wallet error: ${code}`);
+      return { redirect_uri: null, status: 'ok' };
+    }
+
     const checks: Record<string, string> = {};
     try {
       if (!body.vp_token) throw new Error('missing vp_token');
@@ -336,14 +355,24 @@ export class Oid4vpService {
           if (!holderDid && hd) holderDid = hd;
         }
 
-        const dcqlResult = this.dcql.evaluate(txn.dcqlQuery, presented);
+        const dcqlResult = this.dcql.evaluate(txn.dcqlQuery, presented, {
+          rejectUnrequestedDisclosures: this.config.rejectUnrequestedDisclosures,
+        });
         if (!dcqlResult.satisfied) throw new Error(`DCQL not satisfied: ${dcqlResult.reason}`);
         checks.dcql = 'OK';
         matched = dcqlResult.matched;
       }
 
-      // Store the result.
-      const result = { verified: true, checks, claims: matched, holderDid };
+      // Store the result. `algs` carries the signature algorithms observed on
+      // each presentation, for verifiers enforcing an algorithm policy.
+      const algs = [...new Set(presented.flatMap((p: any) => p.algs || []))];
+      const result = {
+        verified: true,
+        checks,
+        claims: matched,
+        holderDid,
+        ...(algs.length ? { algs } : {}),
+      };
       await this.store.set(key, { ...txn, status: 'verified', result }, this.config.ttl.vpTxn);
       return { redirect_uri: null, status: 'ok' };
     } catch (err) {
@@ -419,6 +448,9 @@ export class Oid4vpService {
         domain: txn.clientId,
       });
       const vcChecks = verifyRes?.checks?.[0] || {};
+      // Before the proof: an expired credential can also fail proof
+      // verification, and "expired" is the reason the holder can act on.
+      this.assertNotExpired(vcChecks, checks);
       if (vcChecks.proof !== 'OK') {
         throw new Error('SD-JWT+KB presentation invalid (signature, nonce, or audience)');
       }
@@ -429,14 +461,34 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
       checks.revocation = 'OK';
+      checks.expiry = 'OK';
 
       // Claim reconstruction is independent of the trust check above —
       // extractCredentials() already tolerates a trailing KB-JWT segment
       // (silently skipped as an unparseable "disclosure").
       const [parsed] = this.extractCredentials({ verifiableCredential: [entry] });
       if (!parsed) throw new Error('unable to parse SD-JWT claims');
+      // Report which algorithms were actually used, so a verifier can hold
+      // an algorithm allowlist. The signatures are verified above and in
+      // credentials-service; without surfacing the `alg` here, a relying
+      // party has no way to see it and any algorithm policy it claims to
+      // enforce would be a control that does nothing.
       return {
-        presented: [{ types: parsed.types, vct: parsed.vct, format, claims: parsed.claims }],
+        presented: [
+          {
+            types: parsed.types,
+            vct: parsed.vct,
+            format,
+            claims: parsed.claims,
+            algs: this.presentationAlgs(entry),
+            // Carried through, not recomputed: the over-disclosure check needs
+            // what the holder actually revealed in the `~` segments, and
+            // `claims` is a merged view that also contains the signed payload's
+            // registered claims. Omitting this silently disables the check —
+            // every SD-JWT presentation, DCQL or PEX, passes through here.
+            disclosedNames: parsed.disclosedNames,
+          },
+        ],
         holderDid: parsed.subjectId,
       };
     }
@@ -530,6 +582,9 @@ export class Oid4vpService {
         const verifyRes = await this.credentials.verify(vc.raw);
         const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
         const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
+        // Before the proof: the VC library also fails the proof of an expired
+        // credential, and "expired" is the reason the holder can act on.
+        this.assertNotExpired(verifyRes?.checks?.[0], checks);
         if (!proofOk) throw new Error('embedded VC signature invalid');
         if (!notRevoked) throw new Error('embedded VC revoked');
 
@@ -552,6 +607,7 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
       checks.revocation = 'OK';
+      checks.expiry = 'OK';
       return { presented, holderDid: entryHolderDid };
     }
 
@@ -593,6 +649,9 @@ export class Oid4vpService {
       const verifyRes = await this.credentials.verify(vc.raw);
       const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
       const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
+      // Before the proof: the VC library also fails the proof of an expired
+      // credential, and "expired" is the reason the holder can act on.
+      this.assertNotExpired(verifyRes?.checks?.[0], checks);
       if (!proofOk) throw new Error('embedded VC signature invalid');
       if (!notRevoked) throw new Error('embedded VC revoked');
 
@@ -600,11 +659,22 @@ export class Oid4vpService {
       if (!subjectId || subjectId !== holderDid) {
         throw new Error('holder binding failed: missing or mismatched subject id');
       }
-      presented.push({ types: vc.types, vct: vc.vct, format: vc.format, claims: vc.claims });
+      presented.push({
+        types: vc.types,
+        vct: vc.vct,
+        format: vc.format,
+        claims: vc.claims,
+        // The whole (verified) credential, so a PEX field can reach `type`/`issuer`.
+        credential: vc.raw,
+        // The holder's VP signature and this credential's issuer signature, for
+        // verifiers enforcing an algorithm allowlist — same purpose as SD-JWT's.
+        algs: [...new Set([...this.ldpProofAlgs(proof), ...this.ldpProofAlgs(vc.raw?.proof)])],
+      });
     }
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
     checks.revocation = 'OK';
+    checks.expiry = 'OK';
     return { presented, holderDid };
   }
 
@@ -680,6 +750,77 @@ export class Oid4vpService {
     return { status: txn.status, ...(txn.result || {}) };
   }
 
+  /**
+   * The signature algorithms on an SD-JWT+KB presentation: the issuer's JWS and
+   * the Key Binding JWT.
+   *
+   * Header inspection only — both signatures are verified elsewhere. This exists
+   * so a relying party can apply an algorithm allowlist, which it otherwise
+   * cannot do: `alg` lives in the JWS header and never reaches the claim set.
+   */
+  /**
+   * The signature algorithm(s) behind a Data Integrity proof, as JOSE `alg`
+   * names so one allowlist covers SD-JWT and ldp_vc alike.
+   *
+   * JsonWebSignature2020 carries a JWS, whose header names the alg. The other
+   * suites fix their algorithm by name. An unrecognised suite is reported as
+   * its own type rather than omitted: omitting it would leave only the other
+   * signature's alg on the result, and an allowlist would approve a
+   * presentation whose credential signature it never saw.
+   */
+  private ldpProofAlgs(proof: any): string[] {
+    const proofs = Array.isArray(proof) ? proof : proof ? [proof] : [];
+    const SUITE_ALG: Record<string, string> = {
+      Ed25519Signature2018: 'EdDSA',
+      Ed25519Signature2020: 'EdDSA',
+      RsaSignature2018: 'RS256',
+      EcdsaSecp256k1Signature2019: 'ES256K',
+    };
+    return proofs.map((p: any) => {
+      if (p?.type === 'JsonWebSignature2020' && typeof p.jws === 'string') {
+        try {
+          const alg = jose.decodeProtectedHeader(p.jws)?.alg;
+          if (typeof alg === 'string') return alg;
+        } catch {
+          // fall through: reported as the suite name, which no allowlist approves
+        }
+      }
+      return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
+    });
+  }
+
+  /**
+   * Refuses a credential past its expirationDate (SD-JWT `exp`), as reported by
+   * credentials-service. Recorded as its own check so a relying party can tell
+   * "expired" from a bad signature: e.g. a minor's "not over 18" issued until
+   * their 18th birthday.
+   */
+  private assertNotExpired(vcCheck: any, checks: Record<string, string>): void {
+    if (vcCheck?.expired === 'NOK') {
+      checks.expiry = 'NOK';
+      throw new Error('credential expired');
+    }
+  }
+
+  private presentationAlgs(sdJwt: string): string[] {
+    const parts = String(sdJwt).split('~');
+    const jws = parts[0];
+    // No trailing '~' means the last segment is the KB-JWT.
+    const kbJwt = String(sdJwt).endsWith('~') ? undefined : parts[parts.length - 1];
+    const algs: string[] = [];
+    for (const token of [jws, kbJwt]) {
+      if (!token) continue;
+      try {
+        const alg = jose.decodeProtectedHeader(token)?.alg;
+        if (typeof alg === 'string') algs.push(alg);
+      } catch {
+        // Unparseable header: the signature checks above already gate trust, and
+        // an absent alg must not be reported as an acceptable one.
+      }
+    }
+    return [...new Set(algs)];
+  }
+
   // Pulls embedded credentials out of a VP, normalising the claim shape across
   // ldp_vc (JSON-LD object) and jwt_vc_json / vc+sd-jwt (compact strings).
   private extractCredentials(vp: any): Array<{
@@ -689,6 +830,18 @@ export class Oid4vpService {
     format: string;
     claims: Record<string, any>;
     subjectId?: string;
+    // The claim names the HOLDER chose to reveal, for SD-JWT only.
+    //
+    // Kept separate from `claims` because `claims` is a merged view: the signed
+    // payload's registered claims (iss, iat, sub, vct, cnf, ...) plus the
+    // disclosed values. Comparing that against what a query asked for would
+    // flag `iss` as an unrequested disclosure and refuse every presentation.
+    // Only the `~` segments say what the holder actually disclosed.
+    //
+    // Undefined for formats that have no selective disclosure, where the
+    // question does not arise: an ldp_vc or jwt_vc_json credential carries all
+    // of its claims by construction and the holder chose nothing.
+    disclosedNames?: string[];
   }> {
     let list = vp.verifiableCredential || vp.verifiable_credential || [];
     if (!Array.isArray(list)) list = [list];
@@ -720,12 +873,17 @@ export class Oid4vpService {
           delete claims._sd;
           delete claims._sd_alg;
           const disclosed: Record<string, any> = { ...claims };
+          const disclosedNames: string[] = [];
           for (const d of parts.slice(1).filter((p) => p.length > 0)) {
             try {
               const [, name, value] = JSON.parse(
                 Buffer.from(d, 'base64url').toString('utf8'),
               );
               disclosed[name] = value;
+              // A three-element array is a disclosure; the trailing segment of a
+              // presentation is the Key Binding JWT, which parses as neither and
+              // lands in the catch below.
+              if (typeof name === 'string') disclosedNames.push(name);
             } catch {
               // malformed disclosure — ignore, digest check in verify() below still gates trust
             }
@@ -737,6 +895,7 @@ export class Oid4vpService {
             format: 'vc+sd-jwt',
             claims: disclosed,
             subjectId: disclosed?.sub,
+            disclosedNames,
           };
         }
         // jwt_vc_json: W3C VC-JWT convention, claims nested under `vc`.

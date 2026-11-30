@@ -22,6 +22,8 @@ describe('Oid4vciService', () => {
       getIssuerDid: jest.fn().mockReturnValue('did:rcw:issuer1'),
       mintAccessToken: jest.fn().mockResolvedValue('minted.access.token'),
       validateAccessToken: jest.fn(),
+      // Keycloak disabled: this service is its own (pre-auth) authorization server.
+      authorizationServers: jest.fn().mockReturnValue(['https://issuer.example']),
     };
     pop = { verifyJwtProof: jest.fn() };
   });
@@ -31,7 +33,8 @@ describe('Oid4vciService', () => {
   });
 
   function makeService() {
-    return new Oid4vciService(store as any, credentials, schema, tokens, pop);
+    // claimSources is only consulted on the Keycloak (authorization_code) path.
+    return new Oid4vciService(store as any, credentials, schema, tokens, pop, {} as any);
   }
 
   function makeSchemaConfig(overrides: Partial<Oid4vciSchemaConfig> = {}): Oid4vciSchemaConfig {
@@ -78,6 +81,19 @@ describe('Oid4vciService', () => {
       );
     });
 
+    it('an ldp_vc configuration publishes the @context its credentials are issued with', async () => {
+      // Inji-SDK wallets build the credential request from credential_definition
+      // and refuse to download without its @context.
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['ldp_vc', 'vc+sd-jwt'] })]);
+      const meta: any = await makeService().issuerMetadata();
+      const def = meta.credential_configurations_supported['did:schema:teacher_ldp_vc'].credential_definition;
+      expect(def.type).toEqual(['VerifiableCredential', 'Teacher Credential']);
+      expect(def['@context']).toEqual([
+        'https://www.w3.org/2018/credentials/v1',
+        'https://issuer.example/contexts/Teacher%20Credential',
+      ]);
+    });
+
     it('mso_mdoc format has doctype/claims, no credential_definition', async () => {
       schema.getOid4vciConfigs.mockResolvedValue([
         makeSchemaConfig({
@@ -117,7 +133,8 @@ describe('Oid4vciService', () => {
       const meta = await service.getVctTypeMetadata('teacher-credential');
       expect(meta.vct).toBe(normalizeVct('Teacher Credential', 'https://issuer.example'));
       expect(meta.name).toBe('Teacher Credential');
-      expect(meta.display).toEqual([{ name: 'Teacher' }]);
+      // A display entry without a locale gets the default one (strict wallets need it).
+      expect(meta.display).toEqual([{ name: 'Teacher', locale: 'en-US' }]);
     });
 
     it('throws NotFoundException when no vc+sd-jwt config matches the slug', async () => {
@@ -235,6 +252,34 @@ describe('Oid4vciService', () => {
       const session = await store.get(`oid4vc:offer:${res.offer_id}`);
       expect(session).not.toBeNull();
       expect(res.credential_offer.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code']).toBeDefined();
+    });
+
+    it('stores an expiration_date for the issued credential', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: { name: 'Alice' },
+        expiration_date: '2099-05-26',
+      });
+      const session: any = await store.get(`oid4vc:offer:${res.offer_id}`);
+      expect(session.expirationDate).toBe('2099-05-26T00:00:00.000Z');
+    });
+
+    it('refuses an unparseable or past expiration_date', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const service = makeService();
+      for (const expiration_date of ['not-a-date', '2001-01-01']) {
+        await expect(
+          service.createOffer({ credential_configuration_id: 'did:schema:teacher', claims: {}, expiration_date }),
+        ).rejects.toThrow(/expiration_date/);
+      }
+    });
+
+    it('an offer without expiration_date stores none', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({ credential_configuration_id: 'did:schema:teacher', claims: {} });
+      const session: any = await store.get(`oid4vc:offer:${res.offer_id}`);
+      expect(session.expirationDate).toBeUndefined();
     });
 
     it('draft13CompatMode returns `credentials` instead of `credential_configuration_ids`', async () => {
@@ -376,7 +421,7 @@ describe('Oid4vciService', () => {
         credential_configuration_id: 'did:schema:teacher',
         claims: { name: 'Alice' },
       });
-      tokens.validateAccessToken.mockResolvedValue({ sub: created.offer_id });
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: created.offer_id }, source: 'preauth' });
       return { service, created };
     }
 
@@ -452,7 +497,12 @@ describe('Oid4vciService', () => {
 
       const res = await service.credential('Bearer tok', { proof: { jwt: proofJwt } });
 
-      expect(res).toEqual({ credential: { id: 'vc-1' }, c_nonce: expect.any(String), format: 'ldp_vc' });
+      expect(res).toEqual({
+        credential: { id: 'vc-1' },
+        credentials: [{ credential: { id: 'vc-1' } }],
+        c_nonce: expect.any(String),
+        format: 'ldp_vc',
+      });
       const issueArg = credentials.issue.mock.calls[0][0];
       expect(issueArg.credential['@context']).toEqual(
         expect.arrayContaining(['https://www.w3.org/2018/credentials/v1']),
@@ -474,7 +524,7 @@ describe('Oid4vciService', () => {
         credential_configuration_id: 'did:schema:teacher',
         claims: { name: 'Alice' },
       });
-      tokens.validateAccessToken.mockResolvedValue({ sub: created.offer_id });
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: created.offer_id }, source: 'preauth' });
       const nonce = await service.issueNonce();
       const proofJwt = `${Buffer.from(JSON.stringify({ alg: 'ES256' })).toString('base64url')}.${Buffer.from(
         JSON.stringify({ nonce }),
@@ -514,7 +564,7 @@ describe('Oid4vciService', () => {
       });
       const session = await store.get<any>(`oid4vc:offer:${created.offer_id}`);
       await store.set(`oid4vc:offer:${created.offer_id}`, { ...session, deferredClaimId: 'claim-1' }, 600);
-      tokens.validateAccessToken.mockResolvedValue({ sub: created.offer_id });
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: created.offer_id }, source: 'preauth' });
 
       const txId = 'txn-1';
       await store.set(
@@ -565,7 +615,7 @@ describe('Oid4vciService', () => {
   describe('notification', () => {
     it('resolves without throwing when validateAccessToken succeeds', async () => {
       const service = makeService();
-      tokens.validateAccessToken.mockResolvedValue({ sub: 'offer-1' });
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: 'offer-1' }, source: 'preauth' });
 
       await expect(service.notification('Bearer tok', { event: 'credential_accepted' })).resolves.toBeUndefined();
     });
