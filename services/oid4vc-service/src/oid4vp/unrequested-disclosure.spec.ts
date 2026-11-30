@@ -88,6 +88,21 @@ describe('rejecting disclosures the request did not ask for', () => {
     expect(result.reason).not.toContain('72');
   });
 
+  it('lists the surplus claims alphabetically, whatever their case', () => {
+    // A plain sort() orders by UTF-16 code unit, which puts every capitalised
+    // name before every lower-case one.
+    const result = dcql.evaluate(
+      QUERY,
+      presented(['learnerId', 'completionStatus', 'zipCode', 'Address']),
+      { rejectUnrequestedDisclosures: true },
+    );
+    expect(result.reason).toMatch(/: Address, zipCode$/);
+    const mixed = dcql.evaluate(QUERY, presented(['learnerId', 'completionStatus', 'Zone', 'age']), {
+      rejectUnrequestedDisclosures: true,
+    });
+    expect(mixed.reason).toMatch(/: age, Zone$/);
+  });
+
   it('does not fault the registered claims that ride along in every SD-JWT', () => {
     // iss, iat, cnf and vct are in `claims` but are not disclosures. An earlier
     // shape of this check compared the whole claim object and refused everything.

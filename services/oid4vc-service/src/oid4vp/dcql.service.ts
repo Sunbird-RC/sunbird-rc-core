@@ -134,7 +134,7 @@ export class DcqlService {
             // would disclose it after refusing to accept it.
             reason:
               `credential for query ${cq.id} disclosed ${surplus.length} claim(s) the request ` +
-              `did not ask for: ${surplus.sort().join(', ')}`,
+              `did not ask for: ${surplus.sort((a, b) => a.localeCompare(b, 'en')).join(', ')}`,
           };
         }
       }
