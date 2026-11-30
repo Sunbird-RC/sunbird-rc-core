@@ -69,7 +69,8 @@ export class IdentityUtilsService {
       );
       return res.data;
     } catch (err) {
-      this.logger.error('Error verifying JWT: ', err);
+      // message only: the AxiosError carries the request body (the credential).
+      this.logger.error(`Error verifying JWT: ${err?.message ?? err}`);
       return { verified: false, error: 'Error verifying JWT' };
     }
   }
@@ -106,7 +107,7 @@ export class IdentityUtilsService {
       );
       return res.data;
     } catch (err) {
-      this.logger.error('Error verifying SD-JWT: ', err);
+      this.logger.error(`Error verifying SD-JWT: ${err?.message ?? err}`);
       return { verified: false, error: 'Error verifying SD-JWT' };
     }
   }
@@ -142,7 +143,7 @@ export class IdentityUtilsService {
       );
       return res.data;
     } catch (err) {
-      this.logger.error('Error verifying mdoc: ', err);
+      this.logger.error(`Error verifying mdoc: ${err?.message ?? err}`);
       return { verified: false, error: 'Error verifying mdoc' };
     }
   }

@@ -19,6 +19,7 @@ import { resolveJsonPath } from './jsonpath.util';
 import { loadConfig } from '../config/configuration';
 import * as jose from 'jose';
 import { buildSessionTranscript, verifyMdocPresentation } from './mdoc-presentation.util';
+import { VpError, VpErrorCode, cleanDescription, withCode } from './vp-error';
 import {
   resolveSelfContainedDidToJwk,
   isSelfContainedDid,
@@ -34,6 +35,63 @@ interface VpTxn {
   status: 'pending' | 'verified' | 'failed';
   result?: any;
 }
+
+// Verifier-facing per-credential summary returned by GET /vp/status/:id.
+// `status` is NOT_CHECKED unless the credentials-service verify call actually
+// evaluated revocation (formats with no revocation mechanism never do).
+interface CredentialReport {
+  queryId: string | null;
+  format: string;
+  issuer: string | null;
+  type: string | null;
+  validFrom: string | null;
+  validUntil: string | null;
+  checks: {
+    signature: 'OK' | 'FAILED';
+    validity: 'OK' | 'FAILED';
+    status: 'OK' | 'FAILED' | 'NOT_CHECKED';
+  };
+  error?: string;
+  errorCode?: VpErrorCode;
+}
+
+interface ExtractedCredential {
+  raw: any;
+  types: string[];
+  vct?: string;
+  format: string;
+  claims: Record<string, any>;
+  subjectId?: string;
+  issuer?: string;
+  notBefore?: number;
+  notAfter?: number;
+}
+
+const toMs = (v: any, epochSeconds = false): number | undefined =>
+  v === undefined || v === null ? undefined : epochSeconds ? Number(v) * 1000 : Date.parse(v);
+
+// Folds JWT numeric claims and W3C date fields into one window: the latest
+// not-before and the earliest not-after of whatever is present.
+function validityWindow(jwt: any, vc: any): { notBefore?: number; notAfter?: number } {
+  const bound = (xs: Array<number | undefined>, pick: (...n: number[]) => number) => {
+    const d = xs.filter((x): x is number => x !== undefined);
+    return d.length ? pick(...d) : undefined;
+  };
+  return {
+    notBefore: bound(
+      [toMs(jwt?.nbf, true), toMs(jwt?.iat, true), toMs(vc?.validFrom), toMs(vc?.issuanceDate)],
+      Math.max,
+    ),
+    notAfter: bound([toMs(jwt?.exp, true), toMs(vc?.validUntil), toMs(vc?.expirationDate)], Math.min),
+  };
+}
+
+const toIso = (ms?: number): string | null => {
+  const d = new Date(ms ?? NaN);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+const issuerId = (i: any): string | undefined => (typeof i === 'string' ? i : i?.id);
 
 // Which of the three client_id / signing shapes a given request object was
 // built in. Drives both the GET /vp/request-object/:id content-type and the
@@ -245,8 +303,21 @@ export class Oid4vpService {
     }
 
     const checks: Record<string, string> = {};
+    const credentialReports: CredentialReport[] = [];
     try {
-      if (!body.vp_token) throw new Error('missing vp_token');
+      if (!body.vp_token) {
+        // A wallet that refuses posts `error=access_denied`
+        if (body.error === 'access_denied') {
+          // The wallet's own reason (error_description).
+          throw new VpError(
+            'PRESENTATION_DECLINED',
+            'presentation declined by wallet (access_denied)',
+            undefined,
+            cleanDescription(body.error_description),
+          );
+        }
+        throw new VpError('MALFORMED_CREDENTIAL', 'missing vp_token');
+      }
 
       let holderDid: string | undefined;
       const presented: Array<any> = [];
@@ -259,17 +330,17 @@ export class Oid4vpService {
           try {
             submission = JSON.parse(submission);
           } catch {
-            throw new Error('presentation_submission is not valid JSON');
+            throw new VpError('MALFORMED_CREDENTIAL', 'presentation_submission is not valid JSON');
           }
         }
         if (!submission || !Array.isArray(submission.descriptor_map)) {
-          throw new Error('missing or invalid presentation_submission');
+          throw new VpError('MALFORMED_CREDENTIAL', 'missing or invalid presentation_submission');
         }
 
         const descriptors = txn.presentationDefinition?.input_descriptors || [];
         for (const dm of submission.descriptor_map) {
           const descriptor = descriptors.find((d: any) => d.id === dm.id);
-          if (!descriptor) throw new Error(`unknown descriptor id '${dm.id}' in presentation_submission`);
+          if (!descriptor) throw new VpError('MALFORMED_CREDENTIAL', `unknown descriptor id '${dm.id}' in presentation_submission`);
           const resolved = this.resolveDescriptorMapEntry(vpTokenArr, dm);
           const { presented: push, holderDid: hd } = await this.verifyPresentationEntry(
             resolved.value,
@@ -277,13 +348,15 @@ export class Oid4vpService {
             txn,
             body,
             checks,
+            dm.id ?? null,
+            credentialReports,
           );
           presented.push(...push);
           if (!holderDid && hd) holderDid = hd;
         }
 
         const pexResult = this.pex.evaluate(txn.presentationDefinition, presented);
-        if (!pexResult.satisfied) throw new Error(`PEX not satisfied: ${pexResult.reason}`);
+        if (!pexResult.satisfied) throw new VpError('CLAIMS_NOT_SATISFIED', `PEX not satisfied: ${pexResult.reason}`);
         checks.pex = 'OK';
         matched = pexResult.matched;
       } else {
@@ -300,7 +373,7 @@ export class Oid4vpService {
           try {
             vpToken = JSON.parse(vpToken);
           } catch {
-            throw new Error('vp_token is not valid JSON');
+            throw new VpError('MALFORMED_CREDENTIAL', 'vp_token is not valid JSON');
           }
         }
 
@@ -312,7 +385,8 @@ export class Oid4vpService {
         // token/header parsing error before any per-credential parsing even
         // starts.
         if (typeof vpToken !== 'object' || Array.isArray(vpToken)) {
-          throw new Error(
+          throw new VpError(
+            'MALFORMED_CREDENTIAL',
             "vp_token must be a DCQL-keyed object of the form { [queryId]: [presentation, ...] }",
           );
         }
@@ -323,7 +397,7 @@ export class Oid4vpService {
         for (const cq of dcqlCredentials) {
           const entries = vpToken[cq.id];
           if (!Array.isArray(entries) || !entries.length) {
-            throw new Error(`no presentation submitted for query '${cq.id}'`);
+            throw new VpError('CLAIMS_NOT_SATISFIED', `no presentation submitted for query '${cq.id}'`);
           }
           const { presented: push, holderDid: hd } = await this.verifyPresentationEntry(
             entries[0],
@@ -331,25 +405,40 @@ export class Oid4vpService {
             txn,
             body,
             checks,
+            cq.id ?? null,
+            credentialReports,
           );
           presented.push(...push);
           if (!holderDid && hd) holderDid = hd;
         }
 
         const dcqlResult = this.dcql.evaluate(txn.dcqlQuery, presented);
-        if (!dcqlResult.satisfied) throw new Error(`DCQL not satisfied: ${dcqlResult.reason}`);
+        if (!dcqlResult.satisfied) throw new VpError('CLAIMS_NOT_SATISFIED', `DCQL not satisfied: ${dcqlResult.reason}`);
         checks.dcql = 'OK';
         matched = dcqlResult.matched;
       }
 
       // Store the result.
-      const result = { verified: true, checks, claims: matched, holderDid };
+      // 'OK' only if credentials-service really evaluated revocation for every
+      // credential (it omits `revoked` otherwise; mdoc never has it).
+      checks.revocation = credentialReports.some((r) => r.checks.status === 'NOT_CHECKED') ? 'NOT_CHECKED' : 'OK';
+      const result = { verified: true, checks, claims: matched, holderDid, credentials: credentialReports };
       await this.store.set(key, { ...txn, status: 'verified', result }, this.config.ttl.vpTxn);
       return { redirect_uri: null, status: 'ok' };
     } catch (err) {
       this.logger.warn(`VP verification failed: ${err}`);
       const result = { verified: false, checks, error: `${err}` };
-      await this.store.set(key, { ...txn, status: 'failed', result }, this.config.ttl.vpTxn);
+      const errorCode = err instanceof VpError ? err.code : undefined;
+      const errorDetail = err instanceof VpError ? err.detail : undefined;
+      await this.store.set(
+        key,
+        {
+          ...txn,
+          status: 'failed',
+          result: { ...result, errorCode, errorDetail, credentials: credentialReports },
+        },
+        this.config.ttl.vpTxn,
+      );
       throw new ForbiddenException(result);
     }
   }
@@ -366,19 +455,21 @@ export class Oid4vpService {
     txn: any,
     body: any,
     checks: Record<string, string>,
+    queryId: string | null,
+    reports: CredentialReport[],
   ): Promise<{ presented: any[]; holderDid?: string }> {
     if (format === 'mso_mdoc') {
       // mso_mdoc presentation: the entry is a base64url CBOR DeviceResponse,
       // not a JWT-VP wrapper — a genuinely different wire shape from the
       // other formats (see mdoc-presentation.util.ts).
       const mdocGeneratedNonce = body.mdoc_generated_nonce;
-      if (!mdocGeneratedNonce) throw new Error('missing mdoc_generated_nonce');
+      if (!mdocGeneratedNonce) throw new VpError('MALFORMED_CREDENTIAL', 'missing mdoc_generated_nonce');
       const clientId = txn.requestObject?.client_id;
       const responseUri = txn.requestObject?.response_uri;
       const transcript = buildSessionTranscript(mdocGeneratedNonce, clientId, responseUri, txn.nonce);
       const mdocResult = await verifyMdocPresentation(entry, transcript);
-      if (!mdocResult.verified) throw new Error(`mdoc presentation invalid: ${mdocResult.error}`);
-      if (!mdocResult.documents.length) throw new Error('no documents in mdoc presentation');
+      if (!mdocResult.verified) throw new VpError('SIGNATURE_INVALID', `mdoc presentation invalid: ${mdocResult.error}`);
+      if (!mdocResult.documents.length) throw new VpError('MALFORMED_CREDENTIAL', 'no documents in mdoc presentation');
 
       // @auth0/mdl's Verifier.verify() already covers, in one call: the
       // issuer's COSE signature + per-item digests (credentialSignatures),
@@ -392,7 +483,17 @@ export class Oid4vpService {
       checks.nonce = 'OK';
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      checks.revocation = 'OK'; // no mdoc revocation mechanism wired yet — same default as other formats
+      for (const doc of mdocResult.documents) {
+        reports.push({
+          queryId,
+          format: 'mso_mdoc',
+          issuer: null,
+          type: doc.docType ?? null,
+          validFrom: doc.validFrom ?? null,
+          validUntil: doc.validUntil ?? null,
+          checks: { signature: 'OK', validity: 'OK', status: 'NOT_CHECKED' },
+        });
+      }
       return {
         presented: mdocResult.documents.map((doc) => ({
           types: [],
@@ -418,23 +519,21 @@ export class Oid4vpService {
         challenge: txn.nonce,
         domain: txn.clientId,
       });
-      const vcChecks = verifyRes?.checks?.[0] || {};
-      if (vcChecks.proof !== 'OK') {
-        throw new Error('SD-JWT+KB presentation invalid (signature, nonce, or audience)');
-      }
-      if (vcChecks.revoked === 'NOK') throw new Error('embedded VC revoked');
+      const [parsed] = this.extractCredentials({ verifiableCredential: [entry] });
+      if (!parsed) throw new VpError('MALFORMED_CREDENTIAL', 'unable to parse SD-JWT claims');
+      this.gateCredential(
+        parsed,
+        verifyRes,
+        queryId,
+        reports,
+        'SD-JWT+KB presentation invalid (signature, nonce, or audience)',
+      );
       checks.holderSignature = 'OK';
       checks.nonce = 'OK';
       checks.audience = 'OK';
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      checks.revocation = 'OK';
 
-      // Claim reconstruction is independent of the trust check above —
-      // extractCredentials() already tolerates a trailing KB-JWT segment
-      // (silently skipped as an unparseable "disclosure").
-      const [parsed] = this.extractCredentials({ verifiableCredential: [entry] });
-      if (!parsed) throw new Error('unable to parse SD-JWT claims');
       return {
         presented: [{ types: parsed.types, vct: parsed.vct, format, claims: parsed.claims }],
         holderDid: parsed.subjectId,
@@ -445,8 +544,14 @@ export class Oid4vpService {
     // Presentation carrying its own nonce/aud (JWT-VP) or challenge/domain
     // (LD-proof VP), wrapping the embedded credential(s).
     if (typeof entry === 'string') {
-      const vpHeader = jose.decodeProtectedHeader(entry);
-      const vpClaims: any = jose.decodeJwt(entry);
+      let vpHeader: any;
+      let vpClaims: any;
+      try {
+        vpHeader = jose.decodeProtectedHeader(entry);
+        vpClaims = jose.decodeJwt(entry);
+      } catch (e) {
+        throw withCode(e, 'MALFORMED_CREDENTIAL');
+      }
 
       const holderKid = vpHeader.kid as string;
       let entryHolderDid = holderKid ? holderKid.split('#')[0] : vpClaims.iss;
@@ -473,31 +578,41 @@ export class Oid4vpService {
       if (holderPublicJwk && entryHolderDid) {
         if (isSelfContainedDid(entryHolderDid)) {
           if (!jwkPublicKeyEquals(resolveSelfContainedDidToJwk(entryHolderDid), holderPublicJwk)) {
-            throw new Error('holder DID does not match inline jwk header');
+            throw new VpError('HOLDER_BINDING_FAILED', 'holder DID does not match inline jwk header');
           }
         } else {
-          throw new Error('inline jwk header not permitted alongside a registry-resolved holder DID');
+          throw new VpError('HOLDER_BINDING_FAILED', 'inline jwk header not permitted alongside a registry-resolved holder DID');
         }
       }
       if (!holderPublicJwk) {
         holderPublicJwk = resolveSelfContainedDidToJwk(entryHolderDid);
       }
       if (!holderPublicJwk) {
-        const holderDidDoc = await this.identity.resolveDID(entryHolderDid);
+        let holderDidDoc: any;
+        try {
+          holderDidDoc = await this.identity.resolveDID(entryHolderDid);
+        } catch (e) {
+          throw withCode(e, 'HOLDER_BINDING_FAILED');
+        }
         const holderVm = (holderDidDoc.verificationMethod || []).find(
           (m: any) => (holderKid ? m.id === holderKid : true) && m.publicKeyJwk,
         );
-        if (!holderVm) throw new Error('holder key not resolvable');
+        if (!holderVm) throw new VpError('HOLDER_BINDING_FAILED', 'holder key not resolvable');
         holderPublicJwk = holderVm.publicKeyJwk;
       }
       if (!entryHolderDid) {
         entryHolderDid = `did:jwk:${Buffer.from(JSON.stringify(holderPublicJwk)).toString('base64url')}`;
       }
+      try {
       const holderKey = await jose.importJWK(holderPublicJwk, (vpHeader.alg as string) || 'ES256');
       await jose.compactVerify(entry, holderKey);
+      } catch (e) {
+        // The VP's own signature is the holder's proof of possession.
+        throw withCode(e, 'HOLDER_BINDING_FAILED');
+      }
       checks.holderSignature = 'OK';
 
-      if (vpClaims.nonce !== txn.nonce) throw new Error('nonce mismatch');
+      if (vpClaims.nonce !== txn.nonce) throw new VpError('NONCE_MISMATCH', 'nonce mismatch');
       checks.nonce = 'OK';
 
       // A VP token bound to a different verifier's client_id (e.g. replayed
@@ -506,12 +621,12 @@ export class Oid4vpService {
       // only value that anchors "who this presentation was made to".
       const aud = vpClaims.aud;
       const audMatches = Array.isArray(aud) ? aud.includes(txn.clientId) : aud === txn.clientId;
-      if (!audMatches) throw new Error('audience mismatch');
+      if (!audMatches) throw new VpError('NONCE_MISMATCH', 'audience mismatch');
       checks.audience = 'OK';
 
       const vp = vpClaims.vp || vpClaims;
       const embedded = this.extractCredentials(vp);
-      if (!embedded.length) throw new Error('no verifiable credentials in VP');
+      if (!embedded.length) throw new VpError('MALFORMED_CREDENTIAL', 'no verifiable credentials in VP');
 
       // Per-VC signature verify (delegated) + holder binding + status.
       //
@@ -528,10 +643,7 @@ export class Oid4vpService {
       const presented: any[] = [];
       for (const vc of embedded) {
         const verifyRes = await this.credentials.verify(vc.raw);
-        const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
-        const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
-        if (!proofOk) throw new Error('embedded VC signature invalid');
-        if (!notRevoked) throw new Error('embedded VC revoked');
+        this.gateCredential(vc, verifyRes, queryId, reports);
 
         // holder binding: subject id must equal the VP signer. Fail closed
         // (rather than skip) when the embedded VC carries no subject id at
@@ -540,7 +652,7 @@ export class Oid4vpService {
         // compared.
         const subjectId = vc.claims?.id || vc.claims?.sub || vc.subjectId;
         if (!subjectId || subjectId !== entryHolderDid) {
-          throw new Error('holder binding failed: missing or mismatched subject id');
+          throw new VpError('HOLDER_BINDING_FAILED', 'holder binding failed: missing or mismatched subject id');
         }
         presented.push({
           types: vc.types,
@@ -551,7 +663,6 @@ export class Oid4vpService {
       }
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      checks.revocation = 'OK';
       return { presented, holderDid: entryHolderDid };
     }
 
@@ -563,12 +674,15 @@ export class Oid4vpService {
     // challenge/domain; each embedded VC has its own separate (static,
     // issuance-time, no challenge/domain) assertion proof — same split the
     // jwt_vc_json/ldp_vc-JWT branch above already applies via extractCredentials().
+    if (!entry || typeof entry !== 'object') {
+      throw new VpError('MALFORMED_CREDENTIAL', 'presentation must be a compact string or a JSON object');
+    }
     const holderDid: string | undefined = (
       typeof entry.holder === 'string' ? entry.holder : entry.holder?.id
     )?.split('#')[0];
     const proof = entry?.proof || {};
-    if (proof.challenge && proof.challenge !== txn.nonce) throw new Error('nonce mismatch');
-    if (proof.domain && proof.domain !== txn.clientId) throw new Error('audience mismatch');
+    if (proof.challenge && proof.challenge !== txn.nonce) throw new VpError('NONCE_MISMATCH', 'nonce mismatch');
+    if (proof.domain && proof.domain !== txn.clientId) throw new VpError('NONCE_MISMATCH', 'audience mismatch');
     checks.nonce = 'OK';
     checks.audience = 'OK';
 
@@ -578,11 +692,11 @@ export class Oid4vpService {
       challenge: txn.nonce,
       domain: txn.clientId,
     });
-    if (vpVerifyRes?.checks?.[0]?.proof !== 'OK') throw new Error('ldp_vc presentation invalid');
+    if (vpVerifyRes?.checks?.[0]?.proof !== 'OK') throw new VpError('HOLDER_BINDING_FAILED', 'ldp_vc presentation invalid');
     checks.holderSignature = 'OK';
 
     const embedded = this.extractCredentials(entry);
-    if (!embedded.length) throw new Error('no verifiable credentials in VP');
+    if (!embedded.length) throw new VpError('MALFORMED_CREDENTIAL', 'no verifiable credentials in VP');
 
     const presented: any[] = [];
     for (const vc of embedded) {
@@ -591,20 +705,16 @@ export class Oid4vpService {
       // is a static assertion signature from issuance time, long before this
       // presentation's nonce existed.
       const verifyRes = await this.credentials.verify(vc.raw);
-      const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
-      const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
-      if (!proofOk) throw new Error('embedded VC signature invalid');
-      if (!notRevoked) throw new Error('embedded VC revoked');
+      this.gateCredential(vc, verifyRes, queryId, reports);
 
       const subjectId = vc.claims?.id || vc.claims?.sub || vc.subjectId;
       if (!subjectId || subjectId !== holderDid) {
-        throw new Error('holder binding failed: missing or mismatched subject id');
+        throw new VpError('HOLDER_BINDING_FAILED', 'holder binding failed: missing or mismatched subject id');
       }
       presented.push({ types: vc.types, vct: vc.vct, format: vc.format, claims: vc.claims });
     }
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
-    checks.revocation = 'OK';
     return { presented, holderDid };
   }
 
@@ -630,7 +740,7 @@ export class Oid4vpService {
   // optional path_nested chain) against the normalized vp_token array.
   private resolveDescriptorMapEntry(vpTokenArr: any[], dm: any): { value: any; format: string } {
     let value = this.resolveTopLevelPath(vpTokenArr, dm.path);
-    if (value === undefined) throw new Error(`presentation_submission path '${dm.path}' did not resolve`);
+    if (value === undefined) throw new VpError('MALFORMED_CREDENTIAL', `presentation_submission path '${dm.path}' did not resolve`);
     let format = dm.format;
     let nested = dm.path_nested;
 
@@ -640,11 +750,11 @@ export class Oid4vpService {
     // author controls their own definition's nesting depth.
     while (nested) {
       if (format === 'mso_mdoc' || format === 'vc+sd-jwt' || format === 'dc+sd-jwt') {
-        throw new Error(`path_nested is not supported for format '${format}'`);
+        throw new VpError('UNSUPPORTED_FORMAT', `path_nested is not supported for format '${format}'`);
       }
       const decoded = this.decodeForTraversal(value);
       value = resolveJsonPath(decoded, nested.path);
-      if (value === undefined) throw new Error(`presentation_submission path_nested '${nested.path}' did not resolve`);
+      if (value === undefined) throw new VpError('MALFORMED_CREDENTIAL', `presentation_submission path_nested '${nested.path}' did not resolve`);
       format = nested.format || format;
       nested = nested.path_nested;
     }
@@ -659,7 +769,7 @@ export class Oid4vpService {
     if (path === '$') return vpTokenArr[0];
     const m = /^\$\[(\d+)\]$/.exec(path);
     if (m) return vpTokenArr[Number(m[1])];
-    throw new Error(`unsupported presentation_submission path: ${path}`);
+    throw new VpError('MALFORMED_CREDENTIAL', `unsupported presentation_submission path: ${path}`);
   }
 
   // Decodes one layer of a W3C VP wrapper so path_nested can descend into
@@ -668,28 +778,86 @@ export class Oid4vpService {
   // reaching here (path_nested doesn't apply to non-VP-wrapping formats).
   private decodeForTraversal(entry: any): any {
     if (typeof entry === 'string') {
-      const claims: any = jose.decodeJwt(entry);
+      let claims: any;
+      try {
+        claims = jose.decodeJwt(entry);
+      } catch (e) {
+        throw withCode(e, 'MALFORMED_CREDENTIAL');
+      }
       return claims.vp || claims;
     }
     return entry;
   }
 
+// The signature / revocation / validity gate for one credential: records its
+  // verifier-facing report (even on failure) and throws a coded VpError on the
+  // first failure. `verifyRes` is credentials-service's whole /verify response;
+  // its expired / notYetValid verdicts (with its CLOCK_SKEW_SECONDS) are used
+  // as-is. credentials-service omits `revoked` when it did not evaluate
+  // revocation, which the report shows as NOT_CHECKED.
+  private gateCredential(
+    vc: ExtractedCredential,
+    verifyRes: any,
+    queryId: string | null,
+    reports: CredentialReport[],
+    signatureError = 'embedded VC signature invalid',
+  ): void {
+    const c = verifyRes?.checks?.[0] || {};
+    const signatureOk = c.proof === 'OK';
+    const revoked = c.revoked === 'NOK';
+    const expired = c.expired === 'NOK';
+    const notYetValid = c.notYetValid === 'NOK';
+    const reported = verifyRes?.errors?.[0]?.code;
+    const failure: { message: string; code: VpErrorCode } | null = !signatureOk
+      ? {
+          message: signatureError,
+          // credentials-service reports replay 'NOK' only when the SD-JWT
+          // key-binding (KB-JWT nonce/audience/signature) check failed.
+          code:
+            c.replay === 'NOK' ? 'HOLDER_BINDING_FAILED' : reported ?? 'SIGNATURE_INVALID',
+        }
+      : revoked
+        ? { message: 'embedded VC revoked', code: 'REVOKED' }
+        : expired
+          ? { message: 'embedded VC expired', code: 'EXPIRED' }
+          : notYetValid
+            ? { message: 'embedded VC not yet valid', code: 'NOT_YET_VALID' }
+            : null;
+    const types = ([] as string[]).concat(vc.types || []);
+    reports.push({
+      queryId,
+      format: vc.format,
+      issuer: vc.issuer ?? null,
+      type: vc.vct ?? types[types.length - 1] ?? null,
+      validFrom: toIso(vc.notBefore),
+      validUntil: toIso(vc.notAfter),
+      checks: {
+        signature: signatureOk ? 'OK' : 'FAILED',
+        validity: expired || notYetValid ? 'FAILED' : 'OK',
+        status: revoked ? 'FAILED' : c.revoked === 'OK' ? 'OK' : 'NOT_CHECKED',
+      },
+      ...(failure ? { error: failure.message, errorCode: failure.code } : {}),
+    });
+    if (failure) throw new VpError(failure.code, failure.message);
+  }
+
+  // Pending results are returned as-is. A final result (verified or failed) is
+  // single-read: getdel is atomic, so concurrent polls can't both consume it,
+  // and the state index goes with it. A second read is a 404.
   async getStatus(id: string) {
-    const txn = await this.store.get<VpTxn>(`oid4vp:txn:${id}`);
+    const key = `oid4vp:txn:${id}`;
+    const txn = await this.store.get<VpTxn>(key);
     if (!txn) throw new NotFoundException('VP transaction not found');
-    return { status: txn.status, ...(txn.result || {}) };
+    if (txn.status === 'pending') return { status: txn.status };
+    const final = await this.store.getdel<VpTxn>(key);
+    if (!final) throw new NotFoundException('VP transaction not found');
+    await this.store.del(`oid4vp:state:${final.state}`);
+    return { status: final.status, ...(final.result || {}) };
   }
 
   // Pulls embedded credentials out of a VP, normalising the claim shape across
   // ldp_vc (JSON-LD object) and jwt_vc_json / vc+sd-jwt (compact strings).
-  private extractCredentials(vp: any): Array<{
-    raw: any;
-    types: string[];
-    vct?: string;
-    format: string;
-    claims: Record<string, any>;
-    subjectId?: string;
-  }> {
+  private extractCredentials(vp: any): ExtractedCredential[] {
     let list = vp.verifiableCredential || vp.verifiable_credential || [];
     if (!Array.isArray(list)) list = [list];
     return list.map((vc: any) => {
@@ -717,6 +885,8 @@ export class Oid4vpService {
             claims = {};
           }
           const vct = claims.vct;
+          const issuer = issuerId(claims.iss);
+          const window = validityWindow(claims, claims);
           delete claims._sd;
           delete claims._sd_alg;
           const disclosed: Record<string, any> = { ...claims };
@@ -737,6 +907,8 @@ export class Oid4vpService {
             format: 'vc+sd-jwt',
             claims: disclosed,
             subjectId: disclosed?.sub,
+            issuer,
+            ...window,
           };
         }
         // jwt_vc_json: W3C VC-JWT convention, claims nested under `vc`.
@@ -754,6 +926,8 @@ export class Oid4vpService {
           format: 'jwt_vc_json',
           claims: subject,
           subjectId: subject?.id || claims.sub,
+          issuer: issuerId(claims.iss ?? inner.issuer),
+          ...validityWindow(claims, inner),
         };
       }
       // ldp_vc object
@@ -764,6 +938,8 @@ export class Oid4vpService {
         format: 'ldp_vc',
         claims: subject,
         subjectId: subject?.id,
+        issuer: issuerId(vc.issuer),
+        ...validityWindow(undefined, vc),
       };
     });
   }
