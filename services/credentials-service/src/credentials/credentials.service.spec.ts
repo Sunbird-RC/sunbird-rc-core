@@ -21,7 +21,7 @@ import { RENDER_OUTPUT } from './enums/renderOutput.enum';
 import { TerminusModule } from '@nestjs/terminus';
 import { HttpModule, HttpService } from '@nestjs/axios';
 import { execSync } from 'child_process';
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { DOCUMENTS } from './documents';
 
 const hasWkhtmltopdf = (() => {
@@ -424,6 +424,294 @@ describe('CredentialsService — mocked unit branches', () => {
       const result: any = await service.verifyCredential('a.b.c');
       expect(result.errors).toBeDefined();
     });
+
+    it('returns errors as plain { message } objects, not serialised Error objects', async () => {
+      const verifyJwt = jest.fn().mockRejectedValue(new Error('network down'));
+      const service = await makeService({ identityUtilsService: { verifyJwt } });
+      const result: any = await service.verifyCredential('a.b.c');
+      expect(result.errors).toEqual([{ message: 'network down' }]);
+      // an Error would JSON-serialise to {} and lose the message
+      expect(JSON.parse(JSON.stringify(result)).errors).toEqual([{ message: 'network down' }]);
+    });
+
+    it('passes the identity-service error text through when verification fails', async () => {
+      const verifyJwt = jest
+        .fn()
+        .mockResolvedValue({ verified: false, error: "No verification method matching kid 'did:x#k'" });
+      const service = await makeService({ identityUtilsService: { verifyJwt } });
+      const result: any = await service.verifyCredential('a.b.c');
+      expect(result.checks[0].proof).toBe('NOK');
+      expect(result.errors).toEqual([
+        { message: "No verification method matching kid 'did:x#k'", code: 'ISSUER_KEY_UNRESOLVED' },
+      ]);
+    });
+
+    it('does not add errors when verification succeeds', async () => {
+      const verifyJwt = jest.fn().mockResolvedValue({ verified: true, payload: {} });
+      const service = await makeService({ identityUtilsService: { verifyJwt } });
+      const result: any = await service.verifyCredential('a.b.c');
+      expect(result.errors).toBeUndefined();
+    });
+  });
+
+  describe('verifyCredential — validity window (outer JWT claims + VC dates, CLOCK_SKEW_SECONDS)', () => {
+    const ORIGINAL_SKEW = process.env.CLOCK_SKEW_SECONDS;
+    const nowS = () => Math.floor(Date.now() / 1000);
+    afterEach(() => {
+      if (ORIGINAL_SKEW === undefined) delete process.env.CLOCK_SKEW_SECONDS;
+      else process.env.CLOCK_SKEW_SECONDS = ORIGINAL_SKEW;
+    });
+
+    const verifyJwtWith = async (payload: any) => {
+      const verifyJwt = jest.fn().mockResolvedValue({ verified: true, payload });
+      const service = await makeService({ identityUtilsService: { verifyJwt } });
+      const result: any = await service.verifyCredential('a.b.c');
+      return result.checks[0];
+    };
+
+    it('jwt_vc_json: expired outer JWT exp is NOK even though vc has no expirationDate', async () => {
+      const check = await verifyJwtWith({ exp: nowS() - 3600, vc: { credentialSubject: {} } });
+      expect(check.expired).toBe('NOK');
+      expect(check.notYetValid).toBe('OK');
+      expect(check.proof).toBe('OK');
+    });
+
+    it('jwt_vc_json: outer exp inside the default 60s skew is OK, NOK with CLOCK_SKEW_SECONDS=0', async () => {
+      const payload = { exp: nowS() - 30, vc: {} };
+      expect((await verifyJwtWith(payload)).expired).toBe('OK');
+      process.env.CLOCK_SKEW_SECONDS = '0';
+      expect((await verifyJwtWith(payload)).expired).toBe('NOK');
+    });
+
+    it('jwt_vc_json: future outer nbf is notYetValid NOK; inside skew it is OK', async () => {
+      expect((await verifyJwtWith({ nbf: nowS() + 3600, vc: {} })).notYetValid).toBe('NOK');
+      expect((await verifyJwtWith({ nbf: nowS() + 30, vc: {} })).notYetValid).toBe('OK');
+      process.env.CLOCK_SKEW_SECONDS = '0';
+      expect((await verifyJwtWith({ nbf: nowS() + 30, vc: {} })).notYetValid).toBe('NOK');
+    });
+
+    it('jwt_vc_json: future outer iat and future vc.issuanceDate / validFrom are notYetValid NOK', async () => {
+      expect((await verifyJwtWith({ iat: nowS() + 3600, vc: {} })).notYetValid).toBe('NOK');
+      const future = new Date(Date.now() + 3600_000).toISOString();
+      expect((await verifyJwtWith({ vc: { issuanceDate: future } })).notYetValid).toBe('NOK');
+      expect((await verifyJwtWith({ vc: { validFrom: future } })).notYetValid).toBe('NOK');
+    });
+
+    it('jwt_vc_json: vc.expirationDate / validUntil still count alongside the outer claims', async () => {
+      const past = new Date(Date.now() - 3600_000).toISOString();
+      expect((await verifyJwtWith({ exp: nowS() + 3600, vc: { expirationDate: past } })).expired).toBe('NOK');
+      expect((await verifyJwtWith({ vc: { validUntil: past } })).expired).toBe('NOK');
+      expect((await verifyJwtWith({ exp: nowS() + 3600, vc: {} })).expired).toBe('OK');
+    });
+
+    it('an unparseable validity date fails closed', async () => {
+      expect((await verifyJwtWith({ vc: { expirationDate: 'not-a-date' } })).expired).toBe('NOK');
+    });
+
+    it('a negative CLOCK_SKEW_SECONDS is clamped to 0, garbage falls back to 60', async () => {
+      process.env.CLOCK_SKEW_SECONDS = '-500';
+      // would be OK if -500 were used as a (negative) tolerance in the wrong direction
+      expect((await verifyJwtWith({ exp: nowS() - 5, vc: {} })).expired).toBe('NOK');
+      process.env.CLOCK_SKEW_SECONDS = 'abc';
+      expect((await verifyJwtWith({ exp: nowS() - 30, vc: {} })).expired).toBe('OK');
+    });
+
+    it('SD-JWT: the flat outer exp / nbf claims are checked too', async () => {
+      const run = async (claims: any) => {
+        const verifySdJwt = jest.fn().mockResolvedValue({ verified: true, claims });
+        const service = await makeService({ identityUtilsService: { verifySdJwt } });
+        return ((await service.verifyCredential('sd.jwt~d~')) as any).checks[0];
+      };
+      expect((await run({ exp: nowS() - 3600 })).expired).toBe('NOK');
+      expect((await run({ nbf: nowS() + 3600 })).notYetValid).toBe('NOK');
+      const ok = await run({ exp: nowS() + 3600, nbf: nowS() - 3600 });
+      expect(ok).toMatchObject({ expired: 'OK', notYetValid: 'OK' });
+    });
+
+    it('mdoc is reported valid here (validityInfo is enforced inside verifyMdoc)', async () => {
+      const verifyMdoc = jest.fn().mockResolvedValue({ verified: true, claims: { exp: 1 }, docType: 'x' });
+      const service = await makeService({ identityUtilsService: { verifyMdoc } });
+      const result: any = await service.verifyCredential('mdocbase64');
+      expect(result.checks[0]).toMatchObject({ expired: 'OK', notYetValid: 'OK' });
+    });
+  });
+
+  describe('verifyCredential — direct verify without challenge/domain', () => {
+    it('SD-JWT without options succeeds, passes no nonce/audience, and omits `replay` (binding not checked)', async () => {
+      const verifySdJwt = jest.fn().mockResolvedValue({ verified: true, claims: {} });
+      const service = await makeService({ identityUtilsService: { verifySdJwt } });
+      const result: any = await service.verifyCredential('sd.jwt~disclosure~kb.jwt.x');
+      expect(verifySdJwt).toHaveBeenCalledWith('sd.jwt~disclosure~kb.jwt.x', undefined, {
+        nonce: undefined,
+        audience: undefined,
+      });
+      expect(result.checks[0].proof).toBe('OK');
+      expect(result.checks[0]).not.toHaveProperty('replay');
+      expect(result.errors).toBeUndefined();
+    });
+
+    it('SD-JWT with challenge/domain reports replay OK / NOK from the key-binding result', async () => {
+      const ok = await makeService({
+        identityUtilsService: { verifySdJwt: jest.fn().mockResolvedValue({ verified: true, claims: {} }) },
+      });
+      const okRes: any = await ok.verifyCredential('sd.jwt~d~kb', undefined, { challenge: 'n', domain: 'd' });
+      expect(okRes.checks[0]).toMatchObject({ proof: 'OK', replay: 'OK' });
+
+      const bad = await makeService({
+        identityUtilsService: {
+          verifySdJwt: jest.fn().mockResolvedValue({ verified: false, error: 'KB-JWT nonce mismatch' }),
+        },
+      });
+      const badRes: any = await bad.verifyCredential('sd.jwt~d~kb', undefined, { challenge: 'n' });
+      expect(badRes.checks[0]).toMatchObject({ proof: 'NOK', replay: 'NOK' });
+      expect(badRes.errors).toEqual([{ message: 'KB-JWT nonce mismatch', code: 'SIGNATURE_INVALID' }]);
+    });
+
+    it('SD-JWT: an issuer-signature failure is not reported as a replay failure', async () => {
+      const service = await makeService({
+        identityUtilsService: {
+          verifySdJwt: jest.fn().mockResolvedValue({ verified: false, error: 'Issuer signature invalid: bad' }),
+        },
+      });
+      const res: any = await service.verifyCredential('sd.jwt~d~kb', undefined, { challenge: 'n', domain: 'd' });
+      expect(res.checks[0].proof).toBe('NOK');
+      expect(res.checks[0]).not.toHaveProperty('replay');
+    });
+
+    it('an ldp credential with a credentialStatus is verified (the vc library needs a checkStatus function)', async () => {
+      const did = { id: 'did:web:x', verificationMethod: [{ id: 'did:web:x#key-0', type: 'Ed25519VerificationKey2020' }] };
+      const service: any = await makeService({ identityUtilsService: { resolveDID: jest.fn().mockResolvedValue(did) } });
+      service.getSuite = jest.fn().mockResolvedValue({});
+      service.map.vc = { verifyCredential: jest.fn().mockResolvedValue({ verified: true }) };
+      const cred = {
+        issuer: 'did:web:x',
+        proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:web:x#key-0' },
+        credentialStatus: { id: 'did:rcw:l#1', type: 'RevocationList2020Status' },
+      };
+      const result: any = await service.verifyCredential(cred);
+      const { checkStatus } = service.map.vc.verifyCredential.mock.calls[0][0];
+      expect(typeof checkStatus).toBe('function');
+      expect(await checkStatus()).toEqual({ verified: true });
+      expect(result.checks[0].proof).toBe('OK');
+    });
+
+    it('a JWT or ldp credential without options never reports replay', async () => {
+      const verifyJwt = jest.fn().mockResolvedValue({ verified: true, payload: { vc: {} } });
+      const service = await makeService({ identityUtilsService: { verifyJwt } });
+      const result: any = await service.verifyCredential('a.b.c', undefined, undefined);
+      expect(result.checks[0]).not.toHaveProperty('replay');
+    });
+  });
+
+  describe('verify error bodies carry { message, code? }', () => {
+    const jwtResult = async (res: any) => {
+      const service = await makeService({ identityUtilsService: { verifyJwt: jest.fn().mockResolvedValue(res) } });
+      return (await service.verifyCredential('a.b.c')) as any;
+    };
+
+    it('SIGNATURE_INVALID when the proof fails', async () => {
+      const r = await jwtResult({ verified: false, error: 'signature verification failed' });
+      expect(r.errors).toEqual([{ message: 'signature verification failed', code: 'SIGNATURE_INVALID' }]);
+    });
+
+    it('SIGNATURE_INVALID with a default message when identity-service gives no reason', async () => {
+      const r = await jwtResult({ verified: false });
+      expect(r.errors).toEqual([{ message: 'Signature verification failed', code: 'SIGNATURE_INVALID' }]);
+    });
+
+    it('ISSUER_KEY_UNRESOLVED when the issuer key cannot be found', async () => {
+      const r = await jwtResult({ verified: false, error: "No verification method matching kid 'did:x#k'" });
+      expect(r.errors).toEqual([
+        { message: "No verification method matching kid 'did:x#k'", code: 'ISSUER_KEY_UNRESOLVED' },
+      ]);
+    });
+
+    it('MALFORMED_CREDENTIAL when the token cannot be parsed', async () => {
+      const r = await jwtResult({ verified: false, error: 'JWSInvalid: Invalid Compact JWS' });
+      expect(r.errors[0].code).toBe('MALFORMED_CREDENTIAL');
+    });
+
+    it('omits code when the failure is transport-level / unknown', async () => {
+      const r = await jwtResult({ verified: false, error: 'Error verifying JWT' });
+      expect(r.errors).toEqual([{ message: 'Error verifying JWT' }]);
+      const thrown = await makeService({
+        identityUtilsService: { verifyJwt: jest.fn().mockRejectedValue(new Error('boom')) },
+      });
+      expect(((await thrown.verifyCredential('a.b.c')) as any).errors).toEqual([{ message: 'boom' }]);
+    });
+
+    it('ldp: ISSUER_KEY_UNRESOLVED when the issuer DID cannot be resolved', async () => {
+      const resolveDID = jest.fn().mockRejectedValue(new Error('Error resolving DID'));
+      const service = await makeService({ identityUtilsService: { resolveDID } });
+      const cred: any = { issuer: 'did:x:1', proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' } };
+      const r: any = await service.verifyCredential(cred);
+      expect(r.errors).toEqual([{ message: 'Error resolving DID', code: 'ISSUER_KEY_UNRESOLVED' }]);
+    });
+
+    it('ldp: ISSUER_KEY_UNRESOLVED when the DID document has no matching verification method', async () => {
+      const resolveDID = jest.fn().mockResolvedValue({ id: 'did:x:1', verificationMethod: [] });
+      const service = await makeService({ identityUtilsService: { resolveDID } });
+      const cred: any = { issuer: 'did:x:1', proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' } };
+      const r: any = await service.verifyCredential(cred);
+      expect(r.errors[0].code).toBe('ISSUER_KEY_UNRESOLVED');
+    });
+
+    it('ldp: MALFORMED_CREDENTIAL when issuer or proof is missing', async () => {
+      const service = await makeService();
+      expect(((await service.verifyCredential({ proof: {} } as any)) as any).errors[0].code).toBe('MALFORMED_CREDENTIAL');
+      expect(((await service.verifyCredential({ issuer: 'did:x:1' } as any)) as any).errors[0].code).toBe(
+        'MALFORMED_CREDENTIAL',
+      );
+    });
+
+    it('ldp: SIGNATURE_INVALID and notYetValid/expired fields when the proof fails', async () => {
+      const resolveDID = jest.fn().mockResolvedValue({ id: 'did:x:1', verificationMethod: [{ id: 'did:x:1#k' }] });
+      const service = await makeService({ identityUtilsService: { resolveDID } });
+      (service as any).getSuite = jest.fn().mockResolvedValue({});
+      (service as any).map.vc = { verifyCredential: jest.fn().mockResolvedValue({ verified: false }) };
+      const cred: any = {
+        issuer: 'did:x:1',
+        issuanceDate: new Date(Date.now() - 1000).toISOString(),
+        proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' },
+      };
+      const r: any = await service.verifyCredential(cred);
+      expect(r.checks[0]).toMatchObject({ proof: 'NOK', expired: 'OK', notYetValid: 'OK' });
+      expect(r.errors).toEqual([{ message: 'Proof verification failed', code: 'SIGNATURE_INVALID' }]);
+    });
+  });
+
+  describe('verification logging never includes credential content', () => {
+    it('does not log the verification result / claims on a failed ldp proof or on errors', async () => {
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const resolveDID = jest.fn().mockResolvedValue({ id: 'did:x:1', verificationMethod: [{ id: 'did:x:1#k' }] });
+        const verifyJwt = jest.fn().mockRejectedValue(new Error('boom'));
+        const service = await makeService({ identityUtilsService: { resolveDID, verifyJwt } });
+        (service as any).getSuite = jest.fn().mockResolvedValue({});
+        (service as any).map.vc = {
+          verifyCredential: jest
+            .fn()
+            .mockResolvedValue({ verified: false, results: [{ credential: { secret: 'TOP-SECRET-CLAIM' } }] }),
+        };
+        const cred: any = {
+          issuer: 'did:x:1',
+          credentialSubject: { secret: 'TOP-SECRET-CLAIM' },
+          proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' },
+        };
+        await service.verifyCredential(cred, 'ISSUED' as any);
+        await service.verifyCredential('a.b.c'); // rejected identity call -> error path
+        await service.verifyCredential({ type: ['VerifiablePresentation'], proof: { type: 'x' } } as any);
+
+        expect(errorSpy).toHaveBeenCalled();
+        const logged = JSON.stringify(errorSpy.mock.calls.map((c) => c.map((a) => (a instanceof Error ? a.message : a))));
+        expect(logged).not.toContain('TOP-SECRET-CLAIM');
+        expect(logged).toContain('Credential proof not verified (status: ISSUED)');
+        // every call is a single string, never a trailing result/Error object
+        expect(errorSpy.mock.calls.every((c) => c.length === 1 && typeof c[0] === 'string')).toBe(true);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
   });
 
   describe('verifyCredential — VerifiablePresentation (verifyPresentation)', () => {
@@ -431,7 +719,7 @@ describe('CredentialsService — mocked unit branches', () => {
       const service = await makeService();
       const vp = { type: ['VerifiablePresentation'], proof: { type: 'Ed25519Signature2020' } };
       const result: any = await service.verifyCredential(vp as any);
-      expect(result.errors).toBeDefined();
+      expect(result.errors).toEqual([{ message: "unsupported VP proof type 'Ed25519Signature2020'" }]);
     });
 
     it('returns errors when the holder public key cannot be resolved', async () => {
