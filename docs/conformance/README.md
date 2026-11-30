@@ -8,7 +8,7 @@ Known gaps and accepted exceptions are in [EXCEPTIONS.md](EXCEPTIONS.md).
 
 | Check | Where | Runs on | Blocks |
 |---|---|---|---|
-| Registry (Java) Karate e2e, V1 stack | `.github/workflows/maven.yml` (`make test`) | PR/push to `main`, `v*`, `release-*`; release | PR, release |
+| Registry (Java) Karate e2e, V1 stack | `.github/workflows/maven.yml` (`make test`) | PR/push to `main`, `v*`, `release-*` that touch `java/`, the Java services, notification-service, metrics or the V1 stack files (see `paths` in the workflow); release (always) | PR, release |
 | Node build + unit tests: identity-service, oid4vc-service | `.github/workflows/ci.yml` `node-unit` | PR/push to `main`, `v*`, `release-*`; release | PR, release |
 | Node build: credential-schema, credentials-service | `ci.yml` `node-unit` | same | PR, release |
 | Integration tests (Postgres + Vault + identity-service): identity-service, credential-schema, credentials-service | `ci.yml` `node-integration` (`make -C services/<svc> test`) | same | PR, release |
