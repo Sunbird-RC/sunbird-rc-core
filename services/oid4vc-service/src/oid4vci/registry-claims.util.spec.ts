@@ -295,3 +295,41 @@ describe('resolveRegistryClaims', () => {
     });
   });
 });
+
+describe('resolveRegistryClaims — validUntil for derived age claims', () => {
+  // A derived `false` (not over 16) stops being true on the 16th birthday, so a
+  // credential carrying it must expire then. Fixed "today": 2026-11-26.
+  beforeAll(() => jest.useFakeTimers({ doNotFake: ['performance'] }).setSystemTime(new Date('2026-11-26T10:00:00Z')));
+  afterAll(() => jest.useRealTimers());
+  const at = (dateOfBirth: string, properties = ['ageOver16', 'ageOver18']) =>
+    resolveRegistryClaims({
+      properties,
+      sources: [{ entity: 'Citizen', record: { dateOfBirth } }],
+      birthDateField: 'dateOfBirth',
+    });
+
+  it('17-year-old: valid until the 18th birthday', () => {
+    const r = at('2009-05-26');
+    expect(r.claims).toEqual({ ageOver16: true, ageOver18: false });
+    expect(r.validUntil).toBe('2027-05-26');
+  });
+
+  it('15-year-old: valid until the 16th birthday, the earliest flip', () => {
+    expect(at('2011-03-01').validUntil).toBe('2027-03-01');
+  });
+
+  it('adult (every answer true): no expiry', () => {
+    expect(at('1990-01-01').validUntil).toBeUndefined();
+  });
+
+  it('born on 29 February: the flip date matches the derivation', () => {
+    // 16th birthday in 2028, a leap year: 29 February itself.
+    expect(at('2012-02-29').validUntil).toBe('2028-02-29');
+    // 18th birthday in 2030, not a leap year: 1 March, the day the claim turns true.
+    expect(at('2012-02-29', ['ageOver18']).validUntil).toBe('2030-03-01');
+  });
+
+  it('no derived age claims: no expiry', () => {
+    expect(at('2009-05-26', ['dateOfBirth']).validUntil).toBeUndefined();
+  });
+});

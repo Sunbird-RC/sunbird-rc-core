@@ -177,6 +177,25 @@ describe('Oid4vciService wallet self-service issuance', () => {
     expect(issued.credential.type).toEqual(['VerifiableCredential', 'Farmer Land Holding Credential']);
   });
 
+  it('a credential carrying a derived "not over N" expires on the Nth birthday', async () => {
+    jest.useFakeTimers({ doNotFake: ['performance'] }).setSystemTime(new Date('2026-11-26T10:00:00Z'));
+    try {
+      const farmer = (await schema.getOid4vciConfigs())[0];
+      schema.getOid4vciConfigs.mockResolvedValue([
+        { ...farmer, schema: { properties: { ageOver18: { type: 'boolean' } }, required: [] } },
+      ]);
+      process.env.REGISTRY_BIRTHDATE_FIELD = 'dateOfBirth';
+      tokens.validateAccessToken.mockResolvedValue(keycloakToken('FRM-000123'));
+      registry.subjectSources.mockResolvedValue(asSources({ farmer: { farmerId: 'FRM-000123', dateOfBirth: '2009-05-26' } }));
+      await requestCredential(makeService());
+      const issued = credentials.issue.mock.calls[0][0].credential;
+      expect(issued.credentialSubject.ageOver18).toBe(false);
+      expect(issued.expirationDate).toBe('2027-05-26T00:00:00.000Z');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('issues from the registry record named by the token', async () => {
     tokens.validateAccessToken.mockResolvedValue(keycloakToken('FRM-000123'));
     registry.subjectSources.mockResolvedValue(asSources(RAVI));

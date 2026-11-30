@@ -36,14 +36,22 @@ const normalise = (attr: string) => attr.toLowerCase().replace(/[^a-z0-9]/g, '')
 /** `age_over_18`, `ageOver21`, `age_over_65` — any threshold, not an enumeration. */
 const AGE_OVER = /^ageover(\d{1,3})$/;
 
-function isOlderThan(isoDate: string, years: number): boolean | undefined {
+/** The day someone born on `isoDate` turns `years`; undefined if unparseable. */
+function birthdayAt(isoDate: string, years: number): Date | undefined {
   const dob = new Date(isoDate);
   if (Number.isNaN(dob.getTime())) return undefined;
   // Calendar comparison, not elapsed milliseconds: a leap-year birthday
-  // otherwise flips a day early or late.
-  const threshold = new Date(dob.getFullYear() + years, dob.getMonth(), dob.getDate());
-  return new Date() >= threshold;
+  // otherwise flips a day early or late. (29 Feb in a non-leap year rolls to 1 Mar.)
+  return new Date(dob.getFullYear() + years, dob.getMonth(), dob.getDate());
 }
+
+function isOlderThan(isoDate: string, years: number): boolean | undefined {
+  const threshold = birthdayAt(isoDate, years);
+  return threshold === undefined ? undefined : new Date() >= threshold;
+}
+
+const calendarDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** One candidate record, with the name used for provenance and alias qualifying. */
 export interface ClaimSource {
@@ -58,6 +66,13 @@ export interface ResolvedClaims {
   sources: Record<string, string>;
   /** Required attributes that could not be filled. */
   missing: string[];
+  /**
+   * The date (YYYY-MM-DD) a derived claim stops being true: the earliest
+   * birthday at which an `age_over_NN` derived as false turns true. Absent when
+   * nothing derived can change (every answer true, or none derived). A
+   * credential carrying these claims should expire then.
+   */
+  validUntil?: string;
 }
 
 /**
@@ -111,6 +126,7 @@ export function resolveRegistryClaims(opts: {
   const claims: Record<string, any> = {};
   const provenance: Record<string, string> = {};
   const missing: string[] = [];
+  let validUntil: Date | undefined;
 
   for (const attr of properties) {
     const key = normalise(attr);
@@ -127,6 +143,9 @@ export function resolveRegistryClaims(opts: {
         if (filled(dob)) {
           value = isOlderThan(String(dob), years);
           from = `Derived from ${s.entity}.${birthDateField}`;
+          // A `false` here becomes wrong on that birthday.
+          const flips = value === false ? birthdayAt(String(dob), years) : undefined;
+          if (flips && (!validUntil || flips < validUntil)) validUntil = flips;
           break;
         }
       }
@@ -166,5 +185,5 @@ export function resolveRegistryClaims(opts: {
     }
   }
 
-  return { claims, sources: provenance, missing };
+  return { claims, sources: provenance, missing, ...(validUntil ? { validUntil: calendarDate(validUntil) } : {}) };
 }
