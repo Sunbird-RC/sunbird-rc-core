@@ -61,7 +61,7 @@ az keyvault role assignment create --hsm-name <name> --role "Managed HSM Crypto 
   --assignee <app-or-principal-id> --scope /keys
 ```
 
-JSON-LD credentials on Azure need the ECDSA cryptosuite; JWT, SD-JWT and mdoc work.
+On Azure, JSON-LD credentials are signed with the ECDSA cryptosuite (`ecdsa-rdfc-2019`, P-256); JWT, SD-JWT and mdoc work as on Vault.
 
 ## 4. Custom provider
 
