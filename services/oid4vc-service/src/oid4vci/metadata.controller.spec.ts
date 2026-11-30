@@ -1,3 +1,4 @@
+import { PATH_METADATA } from '@nestjs/common/constants';
 import { MetadataController } from './metadata.controller';
 
 describe('MetadataController', () => {
@@ -30,6 +31,26 @@ describe('MetadataController', () => {
       const result = controller.asMetadata();
       expect(result).toBe(expected);
       expect(tokens.asMetadata).toHaveBeenCalled();
+    });
+
+  });
+
+  describe('oauthAuthorizationServerMetadata', () => {
+    it('returns the same document as asMetadata', () => {
+      const expected = { issuer: 'https://issuer.example' };
+      tokens.asMetadata.mockReturnValue(expected);
+
+      const result = controller.oauthAuthorizationServerMetadata();
+      expect(result).toBe(expected);
+      expect(tokens.asMetadata).toHaveBeenCalled();
+    });
+
+    it('is routed at the RFC 8414 well-known name', () => {
+      const path = Reflect.getMetadata(
+        PATH_METADATA,
+        MetadataController.prototype.oauthAuthorizationServerMetadata,
+      );
+      expect(path).toBe('oauth-authorization-server');
     });
   });
 
