@@ -679,38 +679,6 @@ curl -s http://localhost:3400/vp/status/<transaction_id>
 }
 ```
 
-A final result (verified or failed) is returned once, then the transaction is
-deleted (a second poll is `404`); a `pending` result stays readable.
-
-**Failed results** keep the legacy free-text `error` and add a stable
-`errorCode` (and `errorCode` on the failing `credentials[]` entry). Verifiers
-must switch on `errorCode`, never parse `error`:
-
-| `errorCode` | Meaning |
-|---|---|
-| `SIGNATURE_INVALID` | issuer proof failed (mdoc: any presentation-level failure, incl. MSO validity) |
-| `ISSUER_KEY_UNRESOLVED` | issuer DID / verification method could not be resolved |
-| `EXPIRED` / `NOT_YET_VALID` | embedded credential outside its validity window (credentials-service verdict, after its `CLOCK_SKEW_SECONDS`) |
-| `REVOKED` | credentials-service reported the credential revoked |
-| `HOLDER_BINDING_FAILED` | holder signature / subject mismatch / SD-JWT key-binding failure |
-| `NONCE_MISMATCH` | `nonce` or audience (`aud`/`domain`) does not match this request |
-| `CLAIMS_NOT_SATISFIED` | DCQL / PEX not satisfied, or no presentation for a query id |
-| `MALFORMED_CREDENTIAL` | unparseable / wrongly shaped `vp_token`, presentation_submission or credential |
-| `UNSUPPORTED_FORMAT` | e.g. `path_nested` on a non-VP-wrapping format |
-| `PRESENTATION_DECLINED` | wallet posted `error=access_denied` instead of a `vp_token` |
-
-`errorCode` is absent when the failure is unclassified (e.g. an internal error).
-For `PRESENTATION_DECLINED`, `GET /vp/status/:id` also returns `errorDetail`: the
-wallet's `error_description`, reduced to plain text on one line and capped at 200
-characters (absent when the wallet sent none). It is for display only (untrusted
-wallet text): never switch on it, and it is not in the wallet-facing body.
-The wallet-facing `403` body from `POST /vp/response` is unchanged (no
-`errorCode`). The flat `checks.revocation` is `NOT_CHECKED` when
-credentials-service did not evaluate revocation for every presented credential
-(and always for `mso_mdoc`); per-credential `credentials[].checks.status` says
-the same. Out of scope: `POST /vp/response` still returns `redirect_uri: null`
-(same-device redirect is not implemented).
-
 ### 6.6 Error responses reference
 
 | Scenario | Response |

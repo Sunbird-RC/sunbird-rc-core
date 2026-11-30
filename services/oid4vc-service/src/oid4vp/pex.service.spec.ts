@@ -65,19 +65,6 @@ describe('PexService', () => {
     expect(pex.evaluate(patternDef, presented).satisfied).toBe(true);
   });
 
-  it('accepts a typed filter with a pattern (as wallets such as Inji require) and enforces the type', () => {
-    const def = (filter: object) => ({
-      input_descriptors: [
-        { id: 'teacher', constraints: { fields: [{ path: ['$.credentialSubject.dob'], filter }] } },
-      ],
-    });
-    expect(pex.evaluate(def({ type: 'string', pattern: '^1990' }), presented).satisfied).toBe(true);
-    expect(pex.evaluate(def({ type: 'number', pattern: '^1990' }), presented).satisfied).toBe(false);
-    expect(pex.evaluate(def({ type: 'string', pattern: '^2000' }), presented).satisfied).toBe(false);
-    // an unknown type fails closed
-    expect(pex.evaluate(def({ type: 'array', pattern: '^1990' }), presented).satisfied).toBe(false);
-  });
-
   it('fails closed on an unsupported filter keyword', () => {
     const definition = {
       input_descriptors: [

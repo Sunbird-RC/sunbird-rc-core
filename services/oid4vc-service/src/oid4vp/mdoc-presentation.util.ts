@@ -27,13 +27,7 @@ export function buildSessionTranscript(
 
 export interface MdocPresentationResult {
   verified: boolean;
-  documents: Array<{
-    docType: string;
-    claims: Record<string, Record<string, any>>;
-    // MSO validityInfo (ISO-8601). Already enforced by Verifier.verify().
-    validFrom?: string;
-    validUntil?: string;
-  }>;
+  documents: Array<{ docType: string; claims: Record<string, Record<string, any>> }>;
   error?: string;
 }
 
@@ -78,13 +72,7 @@ export async function verifyMdocPresentation(
     for (const ns of doc.issuerSignedNameSpaces) {
       claims[ns] = doc.getIssuerNameSpace(ns);
     }
-    const validity = doc.issuerSigned?.issuerAuth?.decodedPayload?.validityInfo;
-    return {
-      docType: doc.docType,
-      claims,
-      validFrom: validity?.validFrom?.toISOString?.(),
-      validUntil: validity?.validUntil?.toISOString?.(),
-    };
+    return { docType: doc.docType, claims };
   });
   return { verified: true, documents };
 }

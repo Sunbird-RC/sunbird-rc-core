@@ -30,25 +30,6 @@ import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { resolveSelfContainedDidToJwk } from './utils/self-contained-did.util';
 import { verifyJsonWebSignature2020 } from './utils/jws2020.util';
 
-// Stable, machine-readable reason attached to a verify error body. Only set
-// where the cause is known; absent means "unclassified" (callers must not
-// infer anything from the free-text `message`).
-export type VerifyErrorCode =
-  | 'MALFORMED_CREDENTIAL'
-  | 'SIGNATURE_INVALID'
-  | 'ISSUER_KEY_UNRESOLVED';
-
-export interface VerifyErrorBody {
-  message: string;
-  code?: VerifyErrorCode;
-}
-
-class VerifyError extends Error {
-  constructor(message: string, readonly code: VerifyErrorCode) {
-    super(message);
-  }
-}
-
 @Injectable()
 export class CredentialsService {
   map = {
@@ -193,24 +174,15 @@ export class CredentialsService {
     }
     try {
       // calling identity service to verify the issuer DID
-      const issuerId = (credToVerify?.issuer?.id || credToVerify?.issuer) as string;
-      if (!issuerId || !credToVerify?.proof) {
-        throw new VerifyError('credential has no issuer or no proof', 'MALFORMED_CREDENTIAL');
-      }
-      let did: DIDDocument;
-      try {
-        did = await this.identityUtilsService.resolveDID(issuerId);
-      } catch (e) {
-        throw new VerifyError(e?.message ?? 'issuer DID could not be resolved', 'ISSUER_KEY_UNRESOLVED');
-      }
+      const issuerId = (credToVerify.issuer?.id || credToVerify.issuer) as string;
+      const did: DIDDocument = await this.identityUtilsService.resolveDID(
+        issuerId
+      );
       const credVerificationMethod = (credToVerify?.proof || {})[Object.keys(credToVerify?.proof || {})
         .find(d => d.indexOf("verificationMethod") > -1)]
 
       // VERIFYING THE JWS
       const vm = did.verificationMethod?.find(d => (d.id === credVerificationMethod || d.id === credVerificationMethod?.id));
-      if (!vm) {
-        throw new VerifyError('issuer verification method not found in DID document', 'ISSUER_KEY_UNRESOLVED');
-      }
       const suite = await this.getSuite(vm, credToVerify?.proof?.type);
       let results;
       if(credToVerify?.proof?.type === "RsaSignature2018") {
@@ -234,25 +206,11 @@ export class CredentialsService {
         });
       }
       if(!results?.verified) {
-        // Deliberately not logging `results`: it embeds the credential and its claims. Only the
-        // library's error message (one line, capped) is logged, so a failure has a reason.
-        const why = String(
-          (results as any)?.error?.errors?.[0]?.message ??
-            (results as any)?.results?.[0]?.error?.message ??
-            (results as any)?.error?.message ??
-            'unknown reason',
-        )
-          .replace(/\s+/g, ' ')
-          .slice(0, 200);
-        this.logger.error(`Credential proof not verified (status: ${status ?? 'none'}): ${why}`);
+        this.logger.error('Error in verifying credentials: ', results);
       }
 
       // Replay protection (P0.5): only enforced when the caller supplies
-      // challenge/domain. When omitted the `replay` check is left out of the
-      // response entirely, which is how a caller tells "binding not checked"
-      // from "binding OK". Direct callers verifying a stored/issued credential
-      // must NOT send challenge/domain: an ldp_vc assertion proof is static
-      // (no challenge), so supplying one can only fail.
+      // challenge/domain — existing callers that omit them are unaffected.
       const replay = this.checkChallengeDomain(credToVerify?.proof, options);
 
       // StatusList revocation check (P0.6): consult the bitstring list when the
@@ -262,94 +220,31 @@ export class CredentialsService {
         status === VCStatus.REVOKED || statusListRevoked ? 'NOK' : 'OK';
 
       const proofOk = !!results?.verified && replay.ok;
-      const validity = this.checkValidity(undefined, credToVerify);
       return {
         status: status,
         checks: [
           {
             ...((status || statusListRevoked !== null) && { revoked }),
-            expired: validity.expired, // NOK represents expired
-            notYetValid: validity.notYetValid, // NOK represents not yet valid
+            expired:
+              new Date(credToVerify.expirationDate ?? (credToVerify as any).validUntil).getTime() < Date.now()
+                ? 'NOK'
+                : 'OK', // NOK represents expired
             proof: proofOk ? 'OK' : 'NOK',
             ...(replay.checked && { replay: replay.ok ? 'OK' : 'NOK' }),
           },
         ],
-        ...(!results?.verified
-          ? { errors: [{ message: 'Proof verification failed', code: 'SIGNATURE_INVALID' }] }
-          : {}),
       };
     } catch (e) {
-      this.logger.error(`Credential verification error: ${e?.message ?? e}`);
+      this.logger.error('Error in verifying credentials: ', e);
       return {
-        errors: [this.toErrorBody(e)],
+        errors: [e],
       };
     }
-  }
-
-  // An Error serialises to `{}` over JSON; verify responses carry `{ message, code? }`
-  // instead. `code` is set only for our own classified VerifyErrors — never copied
-  // from foreign errors (axios/jose carry unrelated `code`s like ECONNREFUSED).
-  private toErrorBody(e: any): VerifyErrorBody {
-    return {
-      message: e?.message ?? String(e),
-      ...(e instanceof VerifyError ? { code: e.code } : {}),
-    };
-  }
-
-  // Clock-skew tolerance (seconds) for exp/nbf/iat and the W3C validity dates.
-  // CLOCK_SKEW_SECONDS, default 60, clamped to >= 0. Read per call so a config
-  // change (or a test) takes effect without re-instantiating the service.
-  private get clockSkewMs(): number {
-    const raw = process.env.CLOCK_SKEW_SECONDS;
-    const n = raw === undefined || raw === '' ? 60 : Number(raw);
-    return Math.max(0, Number.isFinite(n) ? n : 60) * 1000;
-  }
-
-  // Folds the OUTER JWT claims (`exp`/`nbf`/`iat`, epoch seconds) and the
-  // W3C VC dates (`expirationDate`/`validUntil`, `issuanceDate`/`validFrom`)
-  // into one verdict. For jwt_vc_json the VC lives under payload.vc, so the
-  // outer claims must be passed separately or they are never read. Either
-  // source being out of window fails the check. An unparseable value fails
-  // closed (NOK) rather than being silently skipped.
-  private checkValidity(outer: any, vc: any): { expired: 'OK' | 'NOK'; notYetValid: 'OK' | 'NOK' } {
-    const ms = (v: any, epochSeconds = false): number | undefined =>
-      v === undefined || v === null ? undefined : epochSeconds ? Number(v) * 1000 : Date.parse(v);
-    const defined = (xs: Array<number | undefined>) => xs.filter((x): x is number => x !== undefined);
-    const ends = defined([ms(outer?.exp, true), ms(vc?.expirationDate), ms(vc?.validUntil)]);
-    const starts = defined([ms(outer?.nbf, true), ms(outer?.iat, true), ms(vc?.validFrom), ms(vc?.issuanceDate)]);
-    const now = Date.now();
-    const skew = this.clockSkewMs;
-    return {
-      expired: ends.some((t) => Number.isNaN(t) || now - skew > t) ? 'NOK' : 'OK',
-      notYetValid: starts.some((t) => Number.isNaN(t) || now + skew < t) ? 'NOK' : 'OK',
-    };
-  }
-
-  // Maps identity-service's free-text verify failure to a stable code. Transport
-  // failures from identity.utils ("Error verifying …") are not a verdict on the
-  // credential, so they stay unclassified.
-  private classifyIdentityError(message?: string): VerifyErrorCode | undefined {
-    if (!message || /^Error verifying (JWT|SD-JWT|mdoc)$/.test(message)) return undefined;
-    if (/No kid header or DID given|No verification method matching kid|No JWK verification method/.test(message)) {
-      return 'ISSUER_KEY_UNRESOLVED';
-    }
-    if (/Invalid Compact JWS|Invalid Token or Protected Header|Invalid JWT|Unexpected token|Unexpected end of JSON/i.test(message)) {
-      return 'MALFORMED_CREDENTIAL';
-    }
-    return 'SIGNATURE_INVALID';
   }
 
   // Verifies enveloped (jwt_vc_json / vc+sd-jwt) credentials by delegating the
   // signature check to identity-service, then applying the same expiry, status,
   // and replay checks as the JSON-LD path.
-  //
-  // Direct callers (verifying a stored/issued credential) must NOT send
-  // challenge/domain: an SD-JWT's key-binding JWT is bound to the nonce/audience
-  // of whatever presentation request the holder answered, not to anything the
-  // caller knows. Without them the KB-JWT signature is still verified but its
-  // nonce/audience are not compared, and `replay` is omitted from the response
-  // ("binding not checked"). Only OID4VP-style callers that issued the request
-  // pass them, and then `replay` is 'OK'/'NOK'.
   private async verifyEnvelopedCredential(
     compact: string,
     status?: VCStatus,
@@ -364,9 +259,7 @@ export class CredentialsService {
       const isMdoc = !isSdJwt && !isJwt;
       let verified: boolean;
       let claims: any;
-      let identityError: string | undefined;
       let mdocDocType: string | undefined;
-      let jwtOuter: any;
       if (isSdJwt) {
         const res = await this.identityUtilsService.verifySdJwt(compact, undefined, {
           nonce: options?.challenge,
@@ -374,36 +267,26 @@ export class CredentialsService {
         });
         verified = res.verified;
         claims = res.claims;
-        identityError = res.error;
       } else if (isMdoc) {
         const res = await this.identityUtilsService.verifyMdoc(compact);
         verified = res.verified;
         claims = res.claims;
-        identityError = res.error;
         mdocDocType = res.docType;
       } else {
         const res = await this.identityUtilsService.verifyJwt(compact);
         verified = res.verified;
-        jwtOuter = res.payload;
         claims = res.payload?.vc || res.payload;
-        identityError = res.error;
       }
 
       // mdoc has no exp/expirationDate concept at this level (validity is
       // its own validityInfo, already checked inside verifyMdoc's digest
-      // pass) — treat as valid here rather than misreading namespace claims
-      // as JWT-shaped validity fields.
-      // jwt_vc_json: `claims` is payload.vc, so the OUTER payload (exp/nbf/iat)
-      // is passed separately. SD-JWT claims are the flat payload, so they are
-      // their own outer claims (a nested `vc`, if any, is read too).
-      const kbFailed = !verified && /KB-JWT|Key Binding|cnf\./i.test(identityError ?? '');
-      const validity = isMdoc
-        ? { expired: 'OK' as const, notYetValid: 'OK' as const }
-        : isSdJwt
-          ? this.checkValidity(claims, claims?.vc ?? claims)
-          : this.checkValidity(jwtOuter, claims);
+      // pass) — treat as non-expiring here rather than misreading namespace
+      // claims as JWT-shaped expiry fields.
+      const expEpoch = isMdoc
+        ? undefined
+        : claims?.exp || (claims?.expirationDate ? new Date(claims.expirationDate).getTime() / 1000 : undefined);
+      const expired = expEpoch && expEpoch * 1000 < Date.now() ? 'NOK' : 'OK';
 
-      const identityCode = verified ? undefined : this.classifyIdentityError(identityError);
       const credentialStatus = claims?.credentialStatus || claims?.vc?.credentialStatus;
       const statusListRevoked = await this.checkStatusListEntry(credentialStatus);
       const revoked = status === VCStatus.REVOKED || statusListRevoked ? 'NOK' : 'OK';
@@ -413,35 +296,15 @@ export class CredentialsService {
         checks: [
           {
             ...((status || statusListRevoked !== null) && { revoked }),
-            expired: validity.expired,
-            notYetValid: validity.notYetValid,
+            expired,
             proof: verified ? 'OK' : 'NOK',
-            // Key-binding replay result, only when the caller asked for it
-            // (SD-JWT + challenge/domain) and it was actually evaluated: 'OK'
-            // on success, 'NOK' when the KB-JWT check failed. Omitted = not
-            // checked (no challenge, or the issuer signature failed first).
-            ...(isSdJwt && !!(options?.challenge || options?.domain) && (verified || kbFailed) && {
-              replay: verified ? 'OK' : 'NOK',
-            }),
           },
         ],
         ...(mdocDocType ? { docType: mdocDocType } : {}),
-        // identity-service's reason (e.g. unknown kid, bad signature) passes
-        // through verbatim, with a stable code when it can be classified.
-        ...(!verified
-          ? {
-              errors: [
-                {
-                  message: identityError || 'Signature verification failed',
-                  ...(identityCode ? { code: identityCode } : {}),
-                },
-              ],
-            }
-          : {}),
       };
     } catch (e) {
-      this.logger.error(`Enveloped credential verification error: ${e?.message ?? e}`);
-      return { errors: [this.toErrorBody(e)] };
+      this.logger.error('Error verifying enveloped credential: ', e);
+      return { errors: [e] };
     }
   }
 
@@ -488,7 +351,7 @@ export class CredentialsService {
         allowMissingPurpose: true,
       });
       if (!jwsResult.verified) {
-        this.logger.error(`Presentation proof not verified: ${jwsResult.error ?? 'unknown reason'}`);
+        this.logger.error('Error in verifying presentation: ', jwsResult.error);
       }
 
       const replay = this.checkChallengeDomain(proof, options);
@@ -501,13 +364,10 @@ export class CredentialsService {
             ...(replay.checked && { replay: replay.ok ? 'OK' : 'NOK' }),
           },
         ],
-        ...(!jwsResult.verified
-          ? { errors: [{ message: jwsResult.error || 'Proof verification failed', code: 'SIGNATURE_INVALID' }] }
-          : {}),
       };
     } catch (e) {
-      this.logger.error(`Presentation verification error: ${e?.message ?? e}`);
-      return { errors: [this.toErrorBody(e)] };
+      this.logger.error('Error in verifying presentation: ', e);
+      return { errors: [e] };
     }
   }
 

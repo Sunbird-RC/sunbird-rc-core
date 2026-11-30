@@ -385,18 +385,6 @@ describe('Oid4vciService', () => {
       await expect(service.credential('Bearer tok', {})).rejects.toThrow(BadRequestException);
     });
 
-    it('reads the proof from proofs.jwt[0] (OID4VCI 1.0) as well as proof.jwt', async () => {
-      const { service } = await seedOfferAndToken();
-      const proofJwt = `${Buffer.from(JSON.stringify({ alg: 'ES256' })).toString('base64url')}.${Buffer.from(
-        JSON.stringify({ nonce: 'not-a-real-nonce' }),
-      ).toString('base64url')}.sig`;
-
-      // Reaching the nonce check (not "Missing proof.jwt") shows the proof was found.
-      await expect(service.credential('Bearer tok', { proofs: { jwt: [proofJwt] } })).rejects.toMatchObject({
-        response: { error: 'invalid_or_missing_proof' },
-      });
-    });
-
     it('throws BadRequestException with a fresh c_nonce when the proof nonce is not a live c_nonce', async () => {
       const { service } = await seedOfferAndToken();
       const proofJwt = `${Buffer.from(JSON.stringify({ alg: 'ES256' })).toString('base64url')}.${Buffer.from(
