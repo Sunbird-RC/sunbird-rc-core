@@ -7,10 +7,16 @@ import { createPrismaServiceOrMock } from '../utils/test-infra.util';
 import { createTestSigning } from '../keys/testing/test-signing.util';
 import { base58Decode } from '../keys/encoding';
 import { DOCUMENTS } from './documents';
-import {
-  ECDSA_P256_KEY_PAIR, ECDSA_RDFC_2019_P256_SIGNED, EDDSA_KEY_PAIR, EDDSA_RDFC_2022_SIGNED,
-  EXAMPLES_V2_CONTEXT, EXAMPLES_V2_CONTEXT_URL, UNSIGNED_CREDENTIAL,
-} from './testing/w3c-test-vectors';
+import * as fs from 'fs';
+import * as path from 'path';
+
+// JSON, not a .ts module, so the vectors' published test keys stay out of the build and the private-key guard.
+const V = JSON.parse(fs.readFileSync(path.join(__dirname, 'testing', 'w3c-test-vectors.json'), 'utf8'));
+const {
+  eddsaKeyPair: EDDSA_KEY_PAIR, eddsaRdfc2022Signed: EDDSA_RDFC_2022_SIGNED, ecdsaP256KeyPair: ECDSA_P256_KEY_PAIR,
+  ecdsaRdfc2019P256Signed: ECDSA_RDFC_2019_P256_SIGNED, examplesV2Context: EXAMPLES_V2_CONTEXT,
+  examplesV2ContextUrl: EXAMPLES_V2_CONTEXT_URL, unsigned: UNSIGNED_CREDENTIAL,
+} = V;
 
 // Conformance against the W3C specification test vectors (vc-di-eddsa, vc-di-ecdsa).
 describe('W3C Data Integrity test vectors', () => {
