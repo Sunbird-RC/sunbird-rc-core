@@ -34,6 +34,10 @@ export class KeyRegistryService {
     });
   }
 
+  listActive(algorithm: KeyAlgorithm) {
+    return this.prisma.signingKey.findMany({ where: { algorithm, status: 'ACTIVE' } });
+  }
+
   listByDid(did: string) {
     return this.prisma.signingKey.findMany({ where: { did }, orderBy: { createdAt: 'asc' } });
   }

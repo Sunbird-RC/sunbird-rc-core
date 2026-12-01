@@ -435,6 +435,21 @@ describe('JwtSignerService', () => {
       expect(result.keys).toEqual([{ ...goodVm.publicKeyJwk, kid: goodVm.id }]);
     });
 
+    it("includes a P-256 issuer's active #key-0, which signs its JWTs (e.g. on Azure Key Vault)", async () => {
+      const keyVm = { id: `${signerDID}#key-0`, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x4', y: 'y4' } };
+      await t.registry.register({ id: keyVm.id, did: signerDID, provider: 'in-memory', keyRef: 'ref-key-0', algorithm: 'P-256' });
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([keyVm])) }]);
+      expect((await service.getJwks()).keys).toEqual([{ ...keyVm.publicKeyJwk, kid: keyVm.id }]);
+    });
+
+    it('leaves out a #key-0 whose signing key is no longer active', async () => {
+      const keyVm = { id: `${signerDID}#key-0`, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x5', y: 'y5' } };
+      await t.registry.register({ id: keyVm.id, did: signerDID, provider: 'in-memory', keyRef: 'ref-key-0', algorithm: 'P-256' });
+      await t.registry.setStatus(keyVm.id, 'REVOKED');
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([keyVm])) }]);
+      expect((await service.getJwks()).keys).toEqual([]);
+    });
+
     it('keeps every JWT key (#jwt-key-N) in the JWKS', async () => {
       const extra = { id: `${signerDID}#jwt-key-2`, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x3', y: 'y3' } };
       prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([extra])) }]);

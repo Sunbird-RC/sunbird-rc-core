@@ -327,9 +327,10 @@ export class JwtSignerService {
 
   // --- JWKS ----------------------------------------------------------------
 
-  // Public JWKs of every DID that carries a publicKeyJwk verification method.
-  // Only issuer DIDs gain ES256 keys (via signJwt), so this set stays small.
+  // Public JWKs of the keys that sign JWTs: every '#jwt-key-N' and each DID's active P-256 key, which is
+  // '#key-0' for P-256 issuers (e.g. on Azure Key Vault, where no '#jwt-key-1' is ever created).
   async getJwks(): Promise<{ keys: jose.JWK[] }> {
+    const jwtSigningKeys = new Set((await this.registry.listActive('P-256')).map((k) => k.id));
     let identities: Identity[] = [];
     try {
       identities = await this.prisma.identity.findMany({
@@ -349,13 +350,9 @@ export class JwtSignerService {
         continue;
       }
       for (const vm of didDoc?.verificationMethod || []) {
-        // Only JWT-signing keys (added by ensureES256Key/generateES256Key
-        // above, kid suffix '#jwt-key-1') belong in a JWKS meant for JWS
-        // verification — a DID's base signing key (e.g. mdoc's '#key-0'
-        // EC key, or an Ed25519/RSA LD-proof key) has publicKeyJwk too in
-        // the mdoc case, but has nothing to do with what a relying party
-        // fetching this endpoint needs.
-        if (vm?.publicKeyJwk && typeof vm.id === 'string' && /#jwt-key-\d+$/.test(vm.id)) {
+        // Only keys that sign JWTs belong in a JWKS meant for JWS verification; other keys with a
+        // publicKeyJwk (e.g. an unregistered or revoked '#key-0') are left out.
+        if (vm?.publicKeyJwk && typeof vm.id === 'string' && (/#jwt-key-\d+$/.test(vm.id) || jwtSigningKeys.has(vm.id))) {
           keys.push({ ...vm.publicKeyJwk, kid: vm.publicKeyJwk.kid || vm.id });
         }
       }
