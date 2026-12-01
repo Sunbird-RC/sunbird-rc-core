@@ -122,7 +122,7 @@ export class DidService {
       const vmType: string = doc?.keyPairType || defaultVmType(this.signingAlgorithm);
       if (vmType === 'RsaVerificationKey2018') {
         throw new BadRequestException(
-          'RsaVerificationKey2018 keys cannot be created: supported key types are Ed25519VerificationKey2020, Ed25519VerificationKey2018 and JsonWebKey2020',
+          'RsaVerificationKey2018 keys cannot be created: supported key types are Multikey, Ed25519VerificationKey2020, Ed25519VerificationKey2018 and JsonWebKey2020',
         );
       }
       if (!isSupportedVmType(vmType)) throw new NotFoundException(`Verification Key '${vmType}' not found`);

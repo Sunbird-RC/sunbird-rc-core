@@ -72,7 +72,7 @@ describe('key provider factory', () => {
     });
     it('fails startup when the provider cannot create the default key type', async () => {
       await expect(assertDefaultKeyType(p256Only, {} as any))
-        .rejects.toThrow("Default key type 'Ed25519VerificationKey2020' (Ed25519, from SIGNING_ALGORITHM='') is not supported by KEY_PROVIDER 'in-memory'. Set SIGNING_ALGORITHM=JsonWebSignature2020");
+        .rejects.toThrow("Default key type 'Multikey' (Ed25519, from SIGNING_ALGORITHM='') is not supported by KEY_PROVIDER 'in-memory'. Set SIGNING_ALGORITHM=JsonWebSignature2020");
       await expect(assertDefaultKeyType(p256Only, { SIGNING_ALGORITHM: 'Ed25519Signature2018' } as any))
         .rejects.toThrow("Default key type 'Ed25519VerificationKey2018'");
     });

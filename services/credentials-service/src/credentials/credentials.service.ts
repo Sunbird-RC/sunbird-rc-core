@@ -506,7 +506,7 @@ export class CredentialsService {
       "Ed25519Signature2020": ["Ed25519VerificationKey2020", "JsonWebKey2020", "Ed25519VerificationKey2018"],
       "Ed25519Signature2018": ["Ed25519VerificationKey2018"],
       "RsaSignature2018": ["RsaVerificationKey2018"],
-      "DataIntegrityProof": ["JsonWebKey2020", "Ed25519VerificationKey2020", "Ed25519VerificationKey2018"],
+      "DataIntegrityProof": ["Multikey", "JsonWebKey2020", "Ed25519VerificationKey2020", "Ed25519VerificationKey2018"],
     };
     if(!(signatureType in supportedSignatures)) {
       throw new NotFoundException("Suite for signature type not found");

@@ -434,6 +434,31 @@ describe('CredentialsService — mocked unit branches', () => {
       expect(bad.checks[0].proof).toBe('NOK');
     });
 
+    it('verifies an Ed25519 credential whose issuer publishes a Multikey', async () => {
+      const { DataIntegrityProof } = await import('@digitalbazaar/data-integrity');
+      const { cryptosuite } = await import('@digitalbazaar/eddsa-rdfc-2022-cryptosuite');
+      const Ed25519Multikey = await import('@digitalbazaar/ed25519-multikey');
+      const key = await Ed25519Multikey.generate({ id: vmId, controller: issuer });
+      const vm = await key.export({ publicKey: true, includeContext: true });
+      expect(vm.type).toBe('Multikey');
+      const didDoc = { '@context': ['https://www.w3.org/ns/did/v1'], id: issuer, verificationMethod: [vm], assertionMethod: [vmId] };
+      const signer = await makeService();
+      const credential = await signer.map.vc.issue({
+        credential: {
+          '@context': ['https://www.w3.org/ns/credentials/v2', { grade: 'https://schema.org/grade' }],
+          type: ['VerifiableCredential'],
+          issuer,
+          validFrom: '2026-01-01T00:00:00Z',
+          credentialSubject: { id: 'did:rcw:holder-1', grade: 'A' },
+        },
+        suite: new DataIntegrityProof({ signer: key.signer(), cryptosuite }),
+        documentLoader: signer.getDocumentLoader(didDoc as any),
+      });
+      const service = await makeService({ identityUtilsService: { resolveDID: jest.fn().mockResolvedValue(didDoc) } });
+      const ok: any = await service.verifyCredential(structuredClone(credential));
+      expect(ok.checks[0].proof).toBe('OK');
+    });
+
     it('rejects an unknown Data Integrity cryptosuite', async () => {
       const service = await makeService();
       await expect(

@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import {
-  algorithmForVmType, buildVerificationMethod, isSupportedVmType, publicJwkFromVerificationMethod,
+  algorithmForVmType, buildVerificationMethod, defaultVmType, isSupportedVmType, publicJwkFromVerificationMethod,
 } from './verification-method';
 
 describe('verification-method', () => {
@@ -21,6 +21,27 @@ describe('verification-method', () => {
     const kp = await Ed25519VerificationKey2020.from(vm);
     expect(kp.publicKeyMultibase).toBe(vm.publicKeyMultibase);
     expect(publicJwkFromVerificationMethod(vm)).toEqual(edJwk);
+  });
+
+  it('builds an Ed25519 Multikey that the eddsa-rdfc-2022 cryptosuite library reads', async () => {
+    const vm = buildVerificationMethod(`${did}#key-0`, did, 'Multikey', edJwk);
+    expect(vm).toMatchObject({
+      '@context': 'https://w3id.org/security/multikey/v1',
+      id: `${did}#key-0`, type: 'Multikey', controller: did,
+    });
+    expect(vm.publicKeyMultibase.startsWith('z6Mk')).toBe(true);
+    const Ed25519Multikey = await import('@digitalbazaar/ed25519-multikey');
+    const kp = await Ed25519Multikey.from(vm);
+    expect(kp.publicKeyMultibase).toBe(vm.publicKeyMultibase);
+    expect(publicJwkFromVerificationMethod(vm)).toEqual(edJwk);
+    expect(algorithmForVmType('Multikey')).toBe('Ed25519');
+  });
+
+  it('defaults new DIDs to Multikey unless SIGNING_ALGORITHM names an older key type', () => {
+    expect(defaultVmType(undefined)).toBe('Multikey');
+    expect(defaultVmType('eddsa-rdfc-2022')).toBe('Multikey');
+    expect(defaultVmType('Ed25519Signature2020')).toBe('Ed25519VerificationKey2020');
+    expect(defaultVmType('JsonWebSignature2020')).toBe('JsonWebKey2020');
   });
 
   it('builds Ed25519VerificationKey2018 and JsonWebKey2020 and reads them back', () => {

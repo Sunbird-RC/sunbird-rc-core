@@ -55,6 +55,17 @@ describe('DidService', () => {
     expect(JSON.parse(stored.didDoc as string).id).toEqual(result.id);
   });
 
+  it('gives new DIDs an Ed25519 Multikey when SIGNING_ALGORITHM is unset', async () => {
+    service.signingAlgorithm = undefined;
+    const result = await service.generateDID(doc);
+    expect(result.verificationMethod[0]).toMatchObject({
+      '@context': 'https://w3id.org/security/multikey/v1',
+      type: 'Multikey',
+    });
+    expect(result.verificationMethod[0].publicKeyMultibase.startsWith('z6Mk')).toBe(true);
+    expect((await t.registry.findById(`${result.id}#key-0`)).algorithm).toBe('Ed25519');
+  });
+
   it('should generate a DID with a default method', async () => {
     delete doc.method;
     const result = await service.generateDID(doc);

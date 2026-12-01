@@ -1,5 +1,6 @@
 import { contexts as vc2Contexts } from '@digitalbazaar/credentials-context';
 import { contexts as dataIntegrityContexts } from '@digitalbazaar/data-integrity-context';
+import { contexts as multikeyContexts } from '@digitalbazaar/multikey-context';
 
 export const DOCUMENTS = {
     // VC Data Model 2.0 context, bundled locally (no network fetch) so
@@ -10,6 +11,10 @@ export const DOCUMENTS = {
     // Data Integrity context, used by ecdsa-rdfc-2019 (P-256) JSON-LD proofs.
     "https://w3id.org/security/data-integrity/v2": dataIntegrityContexts.get(
         "https://w3id.org/security/data-integrity/v2"
+    ),
+    // Multikey verification methods (Ed25519 keys of new DIDs).
+    "https://w3id.org/security/multikey/v1": multikeyContexts.get(
+        "https://w3id.org/security/multikey/v1"
     ),
     "https://www.w3.org/2018/credentials/v1": {
         "@context": {

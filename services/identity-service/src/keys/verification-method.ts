@@ -2,23 +2,24 @@ import type { JWK } from 'jose';
 import { base58Decode, base58Encode, ed25519JwkFromRaw, ed25519RawFromJwk } from './encoding';
 import { KeyAlgorithm } from './key-provider';
 
-export type SupportedVmType = 'Ed25519VerificationKey2020' | 'Ed25519VerificationKey2018' | 'JsonWebKey2020';
+export type SupportedVmType = 'Multikey' | 'Ed25519VerificationKey2020' | 'Ed25519VerificationKey2018' | 'JsonWebKey2020';
 const ED25519_PUB_MULTICODEC = [0xed, 0x01];
 
 export function isSupportedVmType(type: string): type is SupportedVmType {
-  return ['Ed25519VerificationKey2020', 'Ed25519VerificationKey2018', 'JsonWebKey2020'].includes(type);
+  return ['Multikey', 'Ed25519VerificationKey2020', 'Ed25519VerificationKey2018', 'JsonWebKey2020'].includes(type);
 }
 
 const DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM: Record<string, string> = {
+  'eddsa-rdfc-2022': 'Multikey',
   Ed25519Signature2020: 'Ed25519VerificationKey2020',
   Ed25519Signature2018: 'Ed25519VerificationKey2018',
   JsonWebSignature2020: 'JsonWebKey2020',
   RsaSignature2018: 'RsaVerificationKey2018',
 };
 
-// Key type used when POST /did/generate has no keyPairType.
+// Key type used when POST /did/generate has no keyPairType. Multikey (Ed25519) is the form the eddsa-rdfc-2022 cryptosuite defines.
 export function defaultVmType(signingAlgorithm?: string): string {
-  return DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM[signingAlgorithm || ''] || 'Ed25519VerificationKey2020';
+  return DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM[signingAlgorithm || ''] || 'Multikey';
 }
 
 export function algorithmForVmType(type: SupportedVmType): KeyAlgorithm {
@@ -27,14 +28,18 @@ export function algorithmForVmType(type: SupportedVmType): KeyAlgorithm {
 
 export function buildVerificationMethod(id: string, controller: string, type: SupportedVmType, jwk: JWK): any {
   switch (type) {
-    case 'Ed25519VerificationKey2020': {
-      const raw = ed25519RawFromJwk(jwk);
+    case 'Multikey':
+      return {
+        '@context': 'https://w3id.org/security/multikey/v1',
+        id, type, controller,
+        publicKeyMultibase: ed25519Multibase(jwk),
+      };
+    case 'Ed25519VerificationKey2020':
       return {
         '@context': 'https://w3id.org/security/suites/ed25519-2020/v1',
         id, type, controller,
-        publicKeyMultibase: 'z' + base58Encode(new Uint8Array([...ED25519_PUB_MULTICODEC, ...raw])),
+        publicKeyMultibase: ed25519Multibase(jwk),
       };
-    }
     case 'Ed25519VerificationKey2018':
       return {
         '@context': 'https://w3id.org/security/suites/ed25519-2018/v1',
@@ -47,8 +52,13 @@ export function buildVerificationMethod(id: string, controller: string, type: Su
   }
 }
 
+function ed25519Multibase(jwk: JWK): string {
+  return 'z' + base58Encode(new Uint8Array([...ED25519_PUB_MULTICODEC, ...ed25519RawFromJwk(jwk)]));
+}
+
 export function publicJwkFromVerificationMethod(vm: any): JWK {
   switch (vm?.type) {
+    case 'Multikey':
     case 'Ed25519VerificationKey2020': {
       const bytes = base58Decode(String(vm.publicKeyMultibase).slice(1));
       return ed25519JwkFromRaw(bytes.slice(2));

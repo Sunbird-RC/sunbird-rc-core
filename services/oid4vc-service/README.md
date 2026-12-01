@@ -357,7 +357,7 @@ redeploy.
 | `VAULT_TOKEN` | scoped policy token in production, not the root token |
 | `VAULT_BASE_URL` | e.g. `http://vault:8200/v1/` |
 | `VAULT_ROOT_PATH` | KV mount path, e.g. `kv` |
-| `SIGNING_ALGORITHM` | e.g. `Ed25519Signature2020` — governs the JSON-LD (`ldp_vc`) path; ES256/EC keys for the other formats are generated per-DID on demand |
+| `SIGNING_ALGORITHM` | e.g. `eddsa-rdfc-2022` — key type of new issuer DIDs (`eddsa-rdfc-2022`: Ed25519 `Multikey`; `JsonWebSignature2020`: P-256). The `ldp_vc` cryptosuite follows the key; ES256/EC keys for the other formats are generated per-DID on demand |
 | `ENABLE_AUTH` | enforced here via `src/auth/auth.guard.ts` |
 | `WEB_DID_BASE_URL` | only relevant if issuing `did:web` identifiers |
 
@@ -453,7 +453,7 @@ VAULT_PROXY=false
 IDENTITY_BASE_URL=http://identity:3332
 SCHEMA_BASE_URL=http://credential-schema:3333
 CREDENTIAL_SERVICE_BASE_URL=http://credential:3000
-SIGNING_ALGORITHM=Ed25519Signature2020
+SIGNING_ALGORITHM=eddsa-rdfc-2022
 WEB_DID_BASE_URL=http://localhost:3332
 # Bearer auth for the node services, including POST /oid4vc/offer (§4.1.1).
 ENABLE_AUTH=false

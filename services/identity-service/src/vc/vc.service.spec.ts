@@ -116,6 +116,18 @@ describe('VcService', () => {
       expect(signed['@context']).toContain('https://w3id.org/security/data-integrity/v2');
     });
 
+    it('signs and verifies a Multikey DID with eddsa-rdfc-2022', async () => {
+      const multikeyDoc = await didService.generateDID({
+        alsoKnownAs: [], services: [], method: 'test', keyPairType: VerificationKeyType.Multikey,
+      });
+      expect(multikeyDoc.verificationMethod[0].type).toBe('Multikey');
+      const signed: any = await service.sign(multikeyDoc.id, signPayload);
+      expect(signed.proof).toMatchObject({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022' });
+      expect(await service.verify(multikeyDoc.id, signed)).toBe(true);
+      signed.name = 'Hello changed';
+      expect(await service.verify(multikeyDoc.id, signed)).toBe(false);
+    });
+
     it('still verifies an Ed25519Signature2020 proof issued before this release', async () => {
       const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
       const { Ed25519Signature2020 } = await import('@digitalbazaar/ed25519-signature-2020');

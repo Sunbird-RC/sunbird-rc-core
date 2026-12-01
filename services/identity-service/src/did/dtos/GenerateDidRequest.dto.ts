@@ -3,6 +3,8 @@ const { Service } = require('did-resolver');
 type Service = typeof Service;
 
 export enum VerificationKeyType {
+  // Ed25519 key in the form the eddsa-rdfc-2022 cryptosuite defines; the default for new DIDs.
+  Multikey = "Multikey",
   Ed25519VerificationKey2020 = "Ed25519VerificationKey2020",
   Ed25519VerificationKey2018 = "Ed25519VerificationKey2018",
   RsaVerificationKey2018 = "RsaVerificationKey2018",
