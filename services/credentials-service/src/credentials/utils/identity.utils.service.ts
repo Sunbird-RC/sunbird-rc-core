@@ -13,6 +13,18 @@ export class IdentityUtilsService {
   identityBaseUrl: string;
   constructor(private readonly httpService: HttpService) {
     this.identityBaseUrl = process.env.IDENTITY_BASE_URL;
+    // A pooled keep-alive connection can be closed by identity-service just as
+    // it is reused, failing the request with "socket hang up" (ECONNRESET) though
+    // nothing is wrong. Retry such a request once. Only dropped connections:
+    // HTTP errors and timeouts still fail as before.
+    this.httpService?.axiosRef?.interceptors?.response?.use(undefined, (err: any) => {
+      const config = err?.config;
+      const dropped = err?.code === 'ECONNRESET' || /socket hang up/i.test(err?.message || '');
+      if (!config || !dropped || config.__retriedDroppedConnection) throw err;
+      config.__retriedDroppedConnection = true;
+      this.logger.warn(`${String(config.method).toUpperCase()} ${config.url}: connection dropped, retrying once`);
+      return this.httpService.axiosRef.request(config);
+    });
   }
 
   private logger = new Logger(IdentityUtilsService.name);

@@ -19,7 +19,7 @@ import { resolveJsonPath } from './jsonpath.util';
 import { loadConfig } from '../config/configuration';
 import * as jose from 'jose';
 import { buildSessionTranscript, verifyMdocPresentation } from './mdoc-presentation.util';
-import { VpError, VpErrorCode, cleanDescription, withCode } from './vp-error';
+import { VP_ERROR_CODES, VpError, VpErrorCode, cleanDescription, withCode } from './vp-error';
 import {
   resolveSelfContainedDidToJwk,
   isSelfContainedDid,
@@ -302,20 +302,33 @@ export class Oid4vpService {
       }
     }
 
+    // The wallet may answer with an error instead of a presentation (OpenID4VP
+    // error response), e.g. access_denied when the holder declines. That is a
+    // complete, valid answer: record it as the wallet's error and acknowledge
+    // it, rather than failing it as a malformed presentation.
+    if (body.error && !body.vp_token) {
+      const code = /^[A-Za-z0-9_.-]{1,64}$/.test(String(body.error)) ? String(body.error) : 'invalid_wallet_error';
+      const description =
+        typeof body.error_description === 'string' ? body.error_description.slice(0, 180) : '';
+      const detail = cleanDescription(body.error_description);
+      const result = {
+        verified: false,
+        checks: {},
+        walletError: code,
+        error: description ? `${code}: ${description}` : code,
+        // A holder's decline gets the stable code the web verifier keys on.
+        ...(code === 'access_denied' ? { errorCode: 'PRESENTATION_DECLINED' } : {}),
+        ...(code === 'access_denied' && detail ? { errorDetail: detail } : {}),
+      };
+      await this.store.set(key, { ...txn, status: 'failed', result }, this.config.ttl.vpTxn);
+      this.logger.log(`VP transaction answered with wallet error: ${code}`);
+      return { redirect_uri: null, status: 'ok' };
+    }
+
     const checks: Record<string, string> = {};
     const credentialReports: CredentialReport[] = [];
     try {
       if (!body.vp_token) {
-        // A wallet that refuses posts `error=access_denied`
-        if (body.error === 'access_denied') {
-          // The wallet's own reason (error_description).
-          throw new VpError(
-            'PRESENTATION_DECLINED',
-            'presentation declined by wallet (access_denied)',
-            undefined,
-            cleanDescription(body.error_description),
-          );
-        }
         throw new VpError('MALFORMED_CREDENTIAL', 'missing vp_token');
       }
 
@@ -438,6 +451,7 @@ export class Oid4vpService {
       return { redirect_uri: null, status: 'ok' };
     } catch (err) {
       this.logger.warn(`VP verification failed: ${err}`);
+      if (err instanceof VpError && err.code === 'EXPIRED') checks.expiry = 'NOK';
       const result = { verified: false, checks, error: `${err}` };
       const errorCode = err instanceof VpError ? err.code : undefined;
       const errorDetail = err instanceof VpError ? err.detail : undefined;
@@ -446,7 +460,12 @@ export class Oid4vpService {
         {
           ...txn,
           status: 'failed',
-          result: { ...result, errorCode, errorDetail, credentials: credentialReports },
+          result: {
+            ...result,
+            ...(errorCode ? { errorCode } : {}),
+            ...(errorDetail ? { errorDetail } : {}),
+            credentials: credentialReports,
+          },
         },
         this.config.ttl.vpTxn,
       );
@@ -544,6 +563,7 @@ export class Oid4vpService {
       checks.audience = 'OK';
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
+      checks.expiry = 'OK';
 
       // Report which algorithms were actually used, so a verifier can hold
       // an algorithm allowlist. The signatures are verified above and in
@@ -693,6 +713,7 @@ export class Oid4vpService {
       }
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
+      checks.expiry = 'OK';
       return { presented, holderDid: entryHolderDid };
     }
 
@@ -741,10 +762,21 @@ export class Oid4vpService {
       if (!subjectId || subjectId !== holderDid) {
         throw new VpError('HOLDER_BINDING_FAILED', 'holder binding failed: missing or mismatched subject id');
       }
-      presented.push({ types: vc.types, vct: vc.vct, format: vc.format, claims: vc.claims });
+      presented.push({
+        types: vc.types,
+        vct: vc.vct,
+        format: vc.format,
+        claims: vc.claims,
+        // The whole (verified) credential, so a PEX field can reach `type`/`issuer`.
+        credential: vc.raw,
+        // The holder's VP signature and this credential's issuer signature, for
+        // verifiers enforcing an algorithm allowlist — same purpose as SD-JWT's.
+        algs: [...new Set([...this.ldpProofAlgs(proof), ...this.ldpProofAlgs(vc.raw?.proof)])],
+      });
     }
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
+    checks.expiry = 'OK';
     return { presented, holderDid };
   }
 
@@ -837,21 +869,25 @@ export class Oid4vpService {
     const revoked = c.revoked === 'NOK';
     const expired = c.expired === 'NOK';
     const notYetValid = c.notYetValid === 'NOK';
-    const reported = verifyRes?.errors?.[0]?.code;
-    const failure: { message: string; code: VpErrorCode } | null = !signatureOk
-      ? {
-          message: signatureError,
-          // credentials-service reports replay 'NOK' only when the SD-JWT
-          // key-binding (KB-JWT nonce/audience/signature) check failed.
-          code:
-            c.replay === 'NOK' ? 'HOLDER_BINDING_FAILED' : reported ?? 'SIGNATURE_INVALID',
-        }
-      : revoked
-        ? { message: 'embedded VC revoked', code: 'REVOKED' }
-        : expired
-          ? { message: 'embedded VC expired', code: 'EXPIRED' }
-          : notYetValid
-            ? { message: 'embedded VC not yet valid', code: 'NOT_YET_VALID' }
+    const reportedCode = verifyRes?.errors?.[0]?.code;
+    const reported: VpErrorCode | undefined = (VP_ERROR_CODES as readonly string[]).includes(reportedCode)
+      ? reportedCode
+      : undefined;
+    // Validity before signature: the VC library also fails the proof of an
+    // expired credential, and "expired" is the reason the holder can act on.
+    const failure: { message: string; code: VpErrorCode } | null = expired
+      ? { message: 'embedded VC expired', code: 'EXPIRED' }
+      : notYetValid
+        ? { message: 'embedded VC not yet valid', code: 'NOT_YET_VALID' }
+        : !signatureOk
+          ? {
+              message: signatureError,
+              // credentials-service reports replay 'NOK' only when the SD-JWT
+              // key-binding (KB-JWT nonce/audience/signature) check failed.
+              code: c.replay === 'NOK' ? 'HOLDER_BINDING_FAILED' : reported ?? 'SIGNATURE_INVALID',
+            }
+          : revoked
+            ? { message: 'embedded VC revoked', code: 'REVOKED' }
             : null;
     const types = ([] as string[]).concat(vc.types || []);
     reports.push({
@@ -913,41 +949,39 @@ export class Oid4vpService {
   }
 
   /**
-   * The signature algorithms on an SD-JWT+KB presentation: the issuer's JWS and
-   * the Key Binding JWT.
+   * The signature algorithm(s) behind a Data Integrity proof, as JOSE `alg`
+   * names so one allowlist covers SD-JWT and ldp_vc alike.
    *
-   * Header inspection only — both signatures are verified elsewhere. This exists
-   * so a relying party can apply an algorithm allowlist, which it otherwise
-   * cannot do: `alg` lives in the JWS header and never reaches the claim set.
+   * JsonWebSignature2020 carries a JWS, whose header names the alg. The other
+   * suites fix their algorithm by name. An unrecognised suite is reported as
+   * its own type rather than omitted: omitting it would leave only the other
+   * signature's alg on the result, and an allowlist would approve a
+   * presentation whose credential signature it never saw.
    */
-  private presentationAlgs(sdJwt: string): string[] {
-    const parts = String(sdJwt).split('~');
-    const jws = parts[0];
-    // No trailing '~' means the last segment is the KB-JWT.
-    const kbJwt = String(sdJwt).endsWith('~') ? undefined : parts[parts.length - 1];
-    const algs: string[] = [];
-    for (const token of [jws, kbJwt]) {
-      if (!token) continue;
-      try {
-        const alg = jose.decodeProtectedHeader(token)?.alg;
-        if (typeof alg === 'string') algs.push(alg);
-      } catch {
-        // Unparseable header: the signature checks above already gate trust, and
-        // an absent alg must not be reported as an acceptable one.
+  private ldpProofAlgs(proof: any): string[] {
+    const proofs = Array.isArray(proof) ? proof : proof ? [proof] : [];
+    const SUITE_ALG: Record<string, string> = {
+      Ed25519Signature2018: 'EdDSA',
+      Ed25519Signature2020: 'EdDSA',
+      RsaSignature2018: 'RS256',
+      EcdsaSecp256k1Signature2019: 'ES256K',
+    };
+    return proofs.map((p: any) => {
+      if (p?.type === 'JsonWebSignature2020' && typeof p.jws === 'string') {
+        try {
+          const alg = jose.decodeProtectedHeader(p.jws)?.alg;
+          if (typeof alg === 'string') return alg;
+        } catch {
+          // fall through: reported as the suite name, which no allowlist approves
+        }
       }
-    }
-    return [...new Set(algs)];
+      return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
+    });
   }
 
   // Pulls embedded credentials out of a VP, normalising the claim shape across
   // ldp_vc (JSON-LD object) and jwt_vc_json / vc+sd-jwt (compact strings).
-  private extractCredentials(vp: any): Array<{
-    raw: any;
-    types: string[];
-    vct?: string;
-    format: string;
-    claims: Record<string, any>;
-    subjectId?: string;
+  private extractCredentials(vp: any): Array<ExtractedCredential & {
     // The claim names the HOLDER chose to reveal, for SD-JWT only.
     //
     // Kept separate from `claims` because `claims` is a merged view: the signed
@@ -1015,6 +1049,8 @@ export class Oid4vpService {
             format: 'vc+sd-jwt',
             claims: disclosed,
             subjectId: disclosed?.sub,
+            issuer,
+            ...window,
             disclosedNames,
           };
         }

@@ -636,6 +636,95 @@ describe('Oid4vpService — submitResponse', () => {
     });
   });
 
+  describe('wallet error responses', () => {
+    // OpenID4VP lets the wallet answer with an error (e.g. the holder declined)
+    // instead of a vp_token. That is a valid response to record as such, not a
+    // malformed presentation ("missing vp_token").
+    it('records access_denied as the wallet declining, and acknowledges it', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      const res = await service.submitResponse({ state, error: 'access_denied', error_description: 'The holder declined' });
+      expect(res).toEqual({ redirect_uri: null, status: 'ok' });
+      const stored = await store.get<any>(key);
+      expect(stored.status).toBe('failed');
+      expect(stored.result.verified).toBe(false);
+      expect(stored.result.walletError).toBe('access_denied');
+      expect(stored.result.error).toBe('access_denied: The holder declined');
+    });
+
+    it('does not store an error code that is not an OAuth error token', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      await service.submitResponse({ state, error: '<img src=x>', error_description: 'x'.repeat(500) });
+      const stored = await store.get<any>(key);
+      expect(stored.result.walletError).toBe('invalid_wallet_error');
+      expect(stored.result.error.length).toBeLessThanOrEqual(260);
+    });
+
+    it('a second answer after the error is refused (single use)', async () => {
+      const service = makeService();
+      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      await service.submitResponse({ state, error: 'access_denied' });
+      await expect(service.submitResponse({ state, vp_token: '{}' })).rejects.toThrow('transaction not pending');
+    });
+  });
+
+  describe('expired credentials', () => {
+    // A credential past its expirationDate (e.g. issued to a minor, now past the
+    // birthday that changed the answer) must not be accepted, and the result has
+    // to say so as its own check rather than as a signature failure.
+    it('SD-JWT: rejected as expired, reported as the expiry check', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      const sdJwt = `${fakeJwt({ vct: 'TestVct' })}~`;
+      // Expiry is reported as such even when the verification library also
+      // failed the proof because of it.
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'NOK', revoked: 'OK', expired: 'NOK' }] });
+      await expectForbidden(service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) }), 'embedded VC expired');
+      const stored = await store.get<any>(key);
+      expect(stored.result.checks.expiry).toBe('NOK');
+    });
+
+    it('SD-JWT: a valid credential passes the expiry check', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      const sdJwt = `${fakeJwt({ vct: 'TestVct', sub: 'did:rcw:holder-1' })}~`;
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', expired: 'OK' }] });
+      dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
+      await service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) });
+      const stored = await store.get<any>(key);
+      expect(stored.result.checks.expiry).toBe('OK');
+    });
+
+    it('ldp_vc (PEX): an expired embedded credential is rejected', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({
+        queryMode: 'pex',
+        dcqlQuery: undefined,
+        presentationDefinition: { input_descriptors: [{ id: 'd1', constraints: { fields: [] } }] },
+      });
+      const vp = {
+        type: ['VerifiablePresentation'],
+        holder: 'did:rcw:holder-1',
+        proof: { challenge: 'nonce-1', domain: clientId },
+        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+      };
+      credentials.verify
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] }) // the VP's own proof
+        .mockResolvedValueOnce({ checks: [{ proof: 'NOK', revoked: 'OK', expired: 'NOK' }] }); // the credential: the VC library also fails the proof of an expired ldp_vc
+      await expectForbidden(
+        service.submitResponse({
+          state,
+          vp_token: vp,
+          presentation_submission: { descriptor_map: [{ id: 'd1', format: 'ldp_vc', path: '$' }] },
+        }),
+        'embedded VC expired',
+      );
+      const stored = await store.get<any>(key);
+      expect(stored.result.checks.expiry).toBe('NOK');
+    });
+  });
+
   describe('mso_mdoc branch', () => {
     it('happy path delegates to buildSessionTranscript/verifyMdocPresentation', async () => {
       const service = makeService();
@@ -740,6 +829,67 @@ describe('Oid4vpService — submitResponse', () => {
       expect(pex.evaluate).toHaveBeenCalled();
       const stored = await store.get<any>(key);
       expect(stored.result.checks.pex).toBe('OK');
+    });
+
+    // Inji's shape: a Data Integrity VP (JsonWebSignature2020, detached JWS) around
+    // an Ed25519Signature2020 credential.
+    function injiVp(vcProof: any = { type: 'Ed25519Signature2020', proofValue: 'z...' }) {
+      const header = Buffer.from(JSON.stringify({ alg: 'ES256', b64: false, crit: ['b64'] })).toString('base64url');
+      return {
+        type: ['VerifiablePresentation'],
+        holder: 'did:rcw:holder-1',
+        proof: { type: 'JsonWebSignature2020', challenge: 'nonce-1', domain: clientId, jws: `${header}..sig` },
+        verifiableCredential: [
+          {
+            type: ['VerifiableCredential', 'AgeVerificationCredential'],
+            issuer: 'did:web:issuer.example',
+            credentialSubject: { id: 'did:rcw:holder-1', ageOver18: true },
+            proof: vcProof,
+          },
+        ],
+      };
+    }
+    const submit = (service: any, state: string, vp: any) =>
+      service.submitResponse({
+        state,
+        vp_token: vp,
+        presentation_submission: { descriptor_map: [{ id: 'd1', format: 'ldp_vc', path: '$' }] },
+      });
+
+    it('hands PEX the whole ldp credential, so $.type and $.issuer can be matched', async () => {
+      const service = makeService();
+      const { state } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp());
+      const presented = pex.evaluate.mock.calls[0][1];
+      expect(presented[0].credential.issuer).toBe('did:web:issuer.example');
+      expect(presented[0].credential.type).toContain('AgeVerificationCredential');
+    });
+
+    it('reports algs for an ldp_vc presentation: the VP JWS alg and the credential suite', async () => {
+      const service = makeService();
+      const { state, key } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp());
+      const stored = await store.get<any>(key);
+      expect(stored.result.algs).toEqual(['ES256', 'EdDSA']);
+    });
+
+    it('reports an unrecognised credential proof suite as itself, so an allowlist refuses it', async () => {
+      const service = makeService();
+      const { state, key } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp({ type: 'BbsBlsSignature2020' }));
+      const stored = await store.get<any>(key);
+      // Never silently dropped: dropping it would leave only the VP's ES256 and
+      // let an unapproved credential signature through a relying party's allowlist.
+      expect(stored.result.algs).toEqual(['ES256', 'BbsBlsSignature2020']);
     });
 
     it('accepts a JSON-string presentation_submission (form-encoded shape)', async () => {
@@ -1091,22 +1241,11 @@ describe('Oid4vpService — submitResponse', () => {
       return { service, key, id, run: () => service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }) };
     }
 
-    it('wallet access_denied -> failed with PRESENTATION_DECLINED, never verified, nothing verified downstream', async () => {
+    it('wallet access_denied -> acknowledged, failed with PRESENTATION_DECLINED, nothing verified downstream', async () => {
       const service = makeService();
       const { state, key, id } = await seedTxn();
-      let thrown: any;
-      try {
-        await service.submitResponse({ state, error: 'access_denied', error_description: 'user\nsaid no' });
-      } catch (e) {
-        thrown = e;
-      }
-      expect(thrown).toBeInstanceOf(ForbiddenException);
-      // wallet-facing body keeps its existing shape: no errorCode
-      expect(thrown.getResponse()).toEqual({
-        verified: false,
-        checks: {},
-        error: 'Error: presentation declined by wallet (access_denied)',
-      });
+      const res = await service.submitResponse({ state, error: 'access_denied', error_description: 'user\nsaid no' });
+      expect(res).toEqual({ redirect_uri: null, status: 'ok' });
       expect(credentials.verify).not.toHaveBeenCalled();
 
       const stored = await store.get<any>(key);
@@ -1118,29 +1257,20 @@ describe('Oid4vpService — submitResponse', () => {
       expect(status).toMatchObject({ status: 'failed', verified: false, errorCode: 'PRESENTATION_DECLINED' });
     });
 
-    it('access_denied without a description is still a decline', async () => {
+    it('access_denied without a description is still a decline, with no errorDetail key', async () => {
       const service = makeService();
       const { state, key } = await seedTxn();
-      const result = await failed(key, () => service.submitResponse({ state, error: 'access_denied' }));
+      await service.submitResponse({ state, error: 'access_denied' });
+      const result = (await store.get<any>(key)).result;
       expect(result.errorCode).toBe('PRESENTATION_DECLINED');
-      expect(result.error).toBe('Error: presentation declined by wallet (access_denied)');
-      expect(result.errorDetail).toBeUndefined();
+      expect(result).not.toHaveProperty('errorDetail');
     });
 
-    it("the wallet's error_description is kept as a sanitised, capped errorDetail, never in the message", async () => {
+    it("the wallet's error_description is kept as a sanitised errorDetail", async () => {
       const service = makeService();
       const { state, key, id } = await seedTxn();
-      let thrown: any;
-      try {
-        await service.submitResponse({ state, error: 'access_denied', error_description: '  no\nmatching\tcredential\u0007 ' });
-      } catch (e) {
-        thrown = e;
-      }
-      // the wallet-facing body and the legacy error text do not carry the wallet's words
-      expect(thrown.getResponse().error).toBe('Error: presentation declined by wallet (access_denied)');
-      expect(thrown.getResponse()).not.toHaveProperty('errorDetail');
-      const stored = await store.get<any>(key);
-      expect(stored.result.errorDetail).toBe('no matching credential');
+      await service.submitResponse({ state, error: 'access_denied', error_description: '  no\nmatching\tcredential\u0007 ' });
+      expect((await store.get<any>(key)).result.errorDetail).toBe('no matching credential');
       const status: any = await service.getStatus(id);
       expect(status.errorDetail).toBe('no matching credential');
     });
@@ -1148,15 +1278,11 @@ describe('Oid4vpService — submitResponse', () => {
     it('a very long or non-string error_description is capped or ignored', async () => {
       const service = makeService();
       const long = await seedTxn();
-      const a = await failed(long.key, () =>
-        service.submitResponse({ state: long.state, error: 'access_denied', error_description: 'x'.repeat(5000) }),
-      );
-      expect(a.errorDetail).toHaveLength(200);
+      await service.submitResponse({ state: long.state, error: 'access_denied', error_description: 'x'.repeat(5000) });
+      expect((await store.get<any>(long.key)).result.errorDetail).toHaveLength(200);
       const odd = await seedTxn();
-      const b = await failed(odd.key, () =>
-        service.submitResponse({ state: odd.state, error: 'access_denied', error_description: { evil: true } as any }),
-      );
-      expect(b.errorDetail).toBeUndefined();
+      await service.submitResponse({ state: odd.state, error: 'access_denied', error_description: { evil: true } as any });
+      expect((await store.get<any>(odd.key)).result).not.toHaveProperty('errorDetail');
     });
 
     it('a vp_token wins over a stray error param (not treated as a decline)', async () => {
@@ -1171,10 +1297,16 @@ describe('Oid4vpService — submitResponse', () => {
       expect((await store.get<any>(key)).status).toBe('verified');
     });
 
-    it('missing vp_token with any other error stays "missing vp_token" / MALFORMED_CREDENTIAL', async () => {
+    it('another wallet error is recorded without an errorCode; no vp_token and no error is MALFORMED_CREDENTIAL', async () => {
       const service = makeService();
+      const wallet = await seedTxn();
+      await service.submitResponse({ state: wallet.state, error: 'invalid_request' });
+      const recorded = (await store.get<any>(wallet.key)).result;
+      expect(recorded.walletError).toBe('invalid_request');
+      expect(recorded).not.toHaveProperty('errorCode');
+
       const { state, key } = await seedTxn();
-      const result = await failed(key, () => service.submitResponse({ state, error: 'invalid_request' }));
+      const result = await failed(key, () => service.submitResponse({ state }));
       expect(result.error).toBe('Error: missing vp_token');
       expect(result.errorCode).toBe('MALFORMED_CREDENTIAL');
     });
@@ -1330,7 +1462,7 @@ describe('Oid4vpService — submitResponse', () => {
 
     it('the wallet-facing 403 body never carries errorCode', async () => {
       const { run } = await ldp({ expirationDate: iso(-3600) });
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', expired: 'NOK' }] });
       try {
         await run();
         throw new Error('expected rejection');

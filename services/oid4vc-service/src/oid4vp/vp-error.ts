@@ -1,16 +1,18 @@
 // Stable, machine-readable failure reasons for a VP transaction.
-export type VpErrorCode =
-  | 'SIGNATURE_INVALID'
-  | 'EXPIRED'
-  | 'NOT_YET_VALID'
-  | 'REVOKED'
-  | 'HOLDER_BINDING_FAILED'
-  | 'NONCE_MISMATCH'
-  | 'CLAIMS_NOT_SATISFIED'
-  | 'MALFORMED_CREDENTIAL'
-  | 'ISSUER_KEY_UNRESOLVED'
-  | 'UNSUPPORTED_FORMAT'
-  | 'PRESENTATION_DECLINED';
+export const VP_ERROR_CODES = [
+  'SIGNATURE_INVALID',
+  'EXPIRED',
+  'NOT_YET_VALID',
+  'REVOKED',
+  'HOLDER_BINDING_FAILED',
+  'NONCE_MISMATCH',
+  'CLAIMS_NOT_SATISFIED',
+  'MALFORMED_CREDENTIAL',
+  'ISSUER_KEY_UNRESOLVED',
+  'UNSUPPORTED_FORMAT',
+  'PRESENTATION_DECLINED',
+] as const;
+export type VpErrorCode = (typeof VP_ERROR_CODES)[number];
 
 export class VpError extends Error {
   constructor(

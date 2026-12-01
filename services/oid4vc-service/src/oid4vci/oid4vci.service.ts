@@ -180,6 +180,13 @@ export class Oid4vciService {
               : {
                   credential_definition: {
                     type: ['VerifiableCredential', cfg.name],
+                    // The contexts issued credentials carry (see issueForSession),
+                    // at the public URL. Inji-SDK wallets build their request
+                    // from this and refuse to download without it.
+                    '@context': [
+                      'https://www.w3.org/2018/credentials/v1',
+                      `${this.config.publicUrl}/contexts/${encodeURIComponent(cfg.name)}`,
+                    ],
                   },
                 }),
           // internal hint (not part of the spec response consumers care about)
@@ -322,6 +329,8 @@ export class Oid4vciService {
       tx_code_required?: boolean;
       tags?: string[];
       deferred_claim_id?: string;
+      /** Optional ISO date / date-time after which the credential is invalid; must be in the future. */
+      expiration_date?: string;
       /**
        * Which grant the offer should carry.
        *
@@ -436,6 +445,7 @@ export class Oid4vciService {
         'server_error: authorization_code offers require an OIDC provider (OIDC_ISSUER or KEYCLOAK_PUBLIC_URL)',
       );
     }
+    const expirationDate = this.parseExpirationDate(body.expiration_date);
     const preAuthCode = this.randomToken();
     // A transaction code exists to substitute for authentication. With
     // authorization_code the holder authenticates for real, so a PIN would be
@@ -457,6 +467,7 @@ export class Oid4vciService {
       // schema) always carrying the same one hardcoded issuer.
       issuerDid: cfg.author || this.tokens.getIssuerDid(),
       claims: body.claims || {},
+      ...(expirationDate ? { expirationDate } : {}),
       preAuthCode,
       txCodeRequired,
       txCode,
@@ -621,6 +632,19 @@ export class Oid4vciService {
   }
 
   // --- Nonce ---------------------------------------------------------------
+
+  /** Validates an offer's optional expiration_date: a real date, in the future. */
+  private parseExpirationDate(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === '') return undefined;
+    const date = new Date(String(value));
+    if (typeof value !== 'string' || Number.isNaN(date.getTime())) {
+      throw new BadRequestException('invalid_request: expiration_date is not a valid date');
+    }
+    if (date.getTime() <= Date.now()) {
+      throw new BadRequestException('invalid_request: expiration_date must be in the future');
+    }
+    return date.toISOString();
+  }
 
   async issueNonce(): Promise<string> {
     const nonce = this.randomToken();

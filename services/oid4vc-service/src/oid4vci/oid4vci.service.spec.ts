@@ -81,6 +81,19 @@ describe('Oid4vciService', () => {
       );
     });
 
+    it('an ldp_vc configuration publishes the @context its credentials are issued with', async () => {
+      // Inji-SDK wallets build the credential request from credential_definition
+      // and refuse to download without its @context.
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['ldp_vc', 'vc+sd-jwt'] })]);
+      const meta: any = await makeService().issuerMetadata();
+      const def = meta.credential_configurations_supported['did:schema:teacher_ldp_vc'].credential_definition;
+      expect(def.type).toEqual(['VerifiableCredential', 'Teacher Credential']);
+      expect(def['@context']).toEqual([
+        'https://www.w3.org/2018/credentials/v1',
+        'https://issuer.example/contexts/Teacher%20Credential',
+      ]);
+    });
+
     it('mso_mdoc format has doctype/claims, no credential_definition', async () => {
       schema.getOid4vciConfigs.mockResolvedValue([
         makeSchemaConfig({
@@ -239,6 +252,34 @@ describe('Oid4vciService', () => {
       const session = await store.get(`oid4vc:offer:${res.offer_id}`);
       expect(session).not.toBeNull();
       expect(res.credential_offer.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code']).toBeDefined();
+    });
+
+    it('stores an expiration_date for the issued credential', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: { name: 'Alice' },
+        expiration_date: '2099-05-26',
+      });
+      const session: any = await store.get(`oid4vc:offer:${res.offer_id}`);
+      expect(session.expirationDate).toBe('2099-05-26T00:00:00.000Z');
+    });
+
+    it('refuses an unparseable or past expiration_date', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const service = makeService();
+      for (const expiration_date of ['not-a-date', '2001-01-01']) {
+        await expect(
+          service.createOffer({ credential_configuration_id: 'did:schema:teacher', claims: {}, expiration_date }),
+        ).rejects.toThrow(/expiration_date/);
+      }
+    });
+
+    it('an offer without expiration_date stores none', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({ credential_configuration_id: 'did:schema:teacher', claims: {} });
+      const session: any = await store.get(`oid4vc:offer:${res.offer_id}`);
+      expect(session.expirationDate).toBeUndefined();
     });
 
     it('draft13CompatMode returns `credentials` instead of `credential_configuration_ids`', async () => {
