@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpException,
   InternalServerErrorException,
   Logger,
   Param,
@@ -48,6 +49,8 @@ export class DidController {
     try {
       return await Promise.all(promises);
     } catch (err) {
+      // Client errors (unsupported key type, conflicts) keep their status; only unexpected errors become 500.
+      if (err instanceof HttpException) throw err;
       Logger.error(err);
       throw new InternalServerErrorException(err?.message);
     }

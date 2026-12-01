@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { DidController } from './did.controller';
-import { InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { DidService } from './did.service';
 
 describe('DidController', () => {
@@ -65,6 +65,11 @@ describe('DidController', () => {
   it('should test throw DID generation Exception', async () => {
     didService.generateDID.mockRejectedValue(new Error('generate failed'));
     await expect(controller.generateDID(content, {})).rejects.toThrow(new InternalServerErrorException('generate failed'));
+  });
+
+  it('keeps the status of client errors from DID generation', async () => {
+    didService.generateDID.mockRejectedValue(new BadRequestException('RsaVerificationKey2018 keys cannot be created'));
+    await expect(controller.generateDID(content, {})).rejects.toThrow(BadRequestException);
   });
 
   it('should test resolveDID', async () => {
