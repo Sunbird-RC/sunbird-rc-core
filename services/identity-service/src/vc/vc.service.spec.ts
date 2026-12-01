@@ -5,6 +5,7 @@ import { DidService } from '../did/did.service';
 import { VerificationKeyType } from '../did/dtos/GenerateDidRequest.dto';
 import { createPrismaServiceOrMock } from '../utils/test-infra.util';
 import { createTestSigning } from '../keys/testing/test-signing.util';
+import * as jsigs from '@digitalcredentials/jsonld-signatures';
 
 describe('VcService', () => {
   let service: VcService;
@@ -101,6 +102,40 @@ describe('VcService', () => {
   });
 
   describe('additional signature suites', () => {
+    it('signs an Ed25519 DID with DataIntegrityProof / eddsa-rdfc-2022 through the KeyProvider', async () => {
+      const signSpy = jest.spyOn(t.provider, 'sign');
+      const signed: any = await service.sign(didDoc.id, signPayload);
+      expect(signSpy).toHaveBeenCalledTimes(1);
+      expect(signSpy.mock.calls[0][1]).toBe('Ed25519');
+      expect(signed.proof).toMatchObject({
+        type: 'DataIntegrityProof',
+        cryptosuite: 'eddsa-rdfc-2022',
+        verificationMethod: `${didDoc.id}#key-0`,
+        proofPurpose: 'assertionMethod',
+      });
+      expect(signed['@context']).toContain('https://w3id.org/security/data-integrity/v2');
+    });
+
+    it('still verifies an Ed25519Signature2020 proof issued before this release', async () => {
+      const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
+      const { Ed25519Signature2020 } = await import('@digitalbazaar/ed25519-signature-2020');
+      const did = `did:test:legacy-${Date.now()}`;
+      const key = await Ed25519VerificationKey2020.generate({ id: `${did}#key-0`, controller: did });
+      const vm = { '@context': 'https://w3id.org/security/suites/ed25519-2020/v1', ...key.export({ publicKey: true }) };
+      const doc = { '@context': ['https://www.w3.org/ns/did/v1'], id: did, verificationMethod: [vm], assertionMethod: [vm.id] };
+      await prisma.identity.create({ data: { id: did, didDoc: JSON.stringify(doc) } });
+      const legacy: any = await jsigs.sign({ ...signPayload }, {
+        suite: new Ed25519Signature2020({ key }),
+        purpose: new jsigs.purposes.AssertionProofPurpose(),
+        documentLoader: service.getDocumentLoader(doc),
+        addSuiteContext: true,
+      });
+      expect(legacy.proof.type).toBe('Ed25519Signature2020');
+      expect(await service.verify(did, legacy)).toBe(true);
+      legacy.name = 'Hello changed';
+      expect(await service.verify(did, legacy)).toBe(false);
+    });
+
     it('signs a P-256 DID with DataIntegrityProof / ecdsa-rdfc-2019 through the KeyProvider', async () => {
       const signSpy = jest.spyOn(t.provider, 'sign');
       const signed: any = await service.sign(p256Doc.id, signPayload);
@@ -127,9 +162,9 @@ describe('VcService', () => {
       await expect(service.sign(keyless.id, signPayload)).rejects.toThrow(BadRequestException);
     });
 
-    it('signs and verifies with Ed25519Signature2018 (Ed25519VerificationKey2018)', async () => {
-      const signed = await service.sign(ed2018Doc.id, signPayload);
-      expect(signed.proof).toBeDefined();
+    it('signs and verifies an Ed25519VerificationKey2018 DID with eddsa-rdfc-2022', async () => {
+      const signed: any = await service.sign(ed2018Doc.id, signPayload);
+      expect(signed.proof).toMatchObject({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022' });
       const verified = await service.verify(ed2018Doc.id, signed);
       expect(verified).toEqual(true);
     });
@@ -146,6 +181,12 @@ describe('VcService', () => {
       await expect(
         service.getSuite({ type: 'RsaVerificationKey2018' }, 'Ed25519Signature2020'),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for an unknown Data Integrity cryptosuite', async () => {
+      await expect(
+        service.getSuite({ type: 'Ed25519VerificationKey2020' }, 'DataIntegrityProof', 'bbs-2023'),
+      ).rejects.toThrow("Cryptosuite 'bbs-2023' not supported");
     });
   });
 

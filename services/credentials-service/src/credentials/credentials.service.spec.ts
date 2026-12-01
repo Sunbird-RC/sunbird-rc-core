@@ -388,6 +388,60 @@ describe('CredentialsService — mocked unit branches', () => {
     });
   });
 
+  describe('verifyCredential — eddsa-rdfc-2022 (Ed25519 DataIntegrityProof)', () => {
+    const issuer = 'did:rcw:ed25519-issuer';
+    const vmId = `${issuer}#key-0`;
+
+    // A VC 2.0 credential signed the way identity-service does for an Ed25519 key (Ed25519VerificationKey2020 on the DID).
+    const signEd25519 = async () => {
+      const { DataIntegrityProof } = await import('@digitalbazaar/data-integrity');
+      const { cryptosuite } = await import('@digitalbazaar/eddsa-rdfc-2022-cryptosuite');
+      const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
+      const key = await Ed25519VerificationKey2020.generate({ id: vmId, controller: issuer });
+      const didDoc = {
+        '@context': ['https://www.w3.org/ns/did/v1'],
+        id: issuer,
+        verificationMethod: [{ '@context': 'https://w3id.org/security/suites/ed25519-2020/v1', ...key.export({ publicKey: true }) }],
+        assertionMethod: [vmId],
+      };
+      const service = await makeService();
+      const credential = await service.map.vc.issue({
+        credential: {
+          '@context': ['https://www.w3.org/ns/credentials/v2', { grade: 'https://schema.org/grade' }],
+          type: ['VerifiableCredential'],
+          issuer,
+          validFrom: '2026-01-01T00:00:00Z',
+          validUntil: '2099-01-01T00:00:00Z',
+          credentialSubject: { id: 'did:rcw:holder-1', grade: 'A' },
+        },
+        suite: new DataIntegrityProof({ signer: { ...key.signer(), algorithm: 'Ed25519' }, cryptosuite }),
+        documentLoader: service.getDocumentLoader(didDoc as any),
+      });
+      return { didDoc, credential };
+    };
+
+    it('verifies an Ed25519 VC 2.0 credential and rejects a tampered one', async () => {
+      const { didDoc, credential } = await signEd25519();
+      expect(credential.proof).toMatchObject({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022' });
+      const service = await makeService({ identityUtilsService: { resolveDID: jest.fn().mockResolvedValue(didDoc) } });
+
+      const ok: any = await service.verifyCredential(structuredClone(credential));
+      expect(ok.checks[0].proof).toBe('OK');
+
+      const tampered = structuredClone(credential);
+      tampered.credentialSubject.grade = 'B';
+      const bad: any = await service.verifyCredential(tampered);
+      expect(bad.checks[0].proof).toBe('NOK');
+    });
+
+    it('rejects an unknown Data Integrity cryptosuite', async () => {
+      const service = await makeService();
+      await expect(
+        service.getSuite({ type: 'Ed25519VerificationKey2020' } as any, 'DataIntegrityProof', 'bbs-2023'),
+      ).rejects.toThrow("Cryptosuite 'bbs-2023' not supported");
+    });
+  });
+
   describe('getDocumentLoader', () => {
     it('resolves the DID document itself for a self-reference URL', async () => {
       const service = await makeService();

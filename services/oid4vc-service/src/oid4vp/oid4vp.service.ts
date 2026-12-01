@@ -776,6 +776,11 @@ export class Oid4vpService {
       RsaSignature2018: 'RS256',
       EcdsaSecp256k1Signature2019: 'ES256K',
     };
+    // DataIntegrityProof names its algorithm in `cryptosuite`.
+    const CRYPTOSUITE_ALG: Record<string, string> = {
+      'eddsa-rdfc-2022': 'EdDSA',
+      'ecdsa-rdfc-2019': 'ES256',
+    };
     return proofs.map((p: any) => {
       if (p?.type === 'JsonWebSignature2020' && typeof p.jws === 'string') {
         try {
@@ -785,6 +790,7 @@ export class Oid4vpService {
           // fall through: reported as the suite name, which no allowlist approves
         }
       }
+      if (p?.type === 'DataIntegrityProof') return CRYPTOSUITE_ALG[p.cryptosuite] ?? String(p.cryptosuite ?? 'DataIntegrityProof');
       return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
     });
   }

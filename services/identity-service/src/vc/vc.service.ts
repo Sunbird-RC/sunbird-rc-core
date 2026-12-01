@@ -24,14 +24,9 @@ export default class VcService {
     RsaVerificationKey2018: null,
     RsaSignature2018: null,
     DataIntegrityProof: null,
-    ecdsaRdfc2019: null
+    ecdsaRdfc2019: null,
+    eddsaRdfc2022: null
   };
-  signTypeForKey = {
-    Ed25519VerificationKey2020: "Ed25519Signature2020",
-    JsonWebKey2020: "Ed25519Signature2020",
-    Ed25519VerificationKey2018: "Ed25519Signature2018",
-    RsaVerificationKey2018: "RsaSignature2018"
-  }
   documents: object
   constructor(
     private readonly primsa: PrismaService,
@@ -55,9 +50,11 @@ export default class VcService {
     this.map.RsaSignature2018 = jsigs2.suites.RsaSignature2018;
     this.map.RsaVerificationKey2018 = RSAKeyPair;
     const {DataIntegrityProof} = await import('@digitalbazaar/data-integrity');
-    const {cryptosuite} = await import('@digitalbazaar/ecdsa-rdfc-2019-cryptosuite');
+    const {cryptosuite: ecdsaRdfc2019} = await import('@digitalbazaar/ecdsa-rdfc-2019-cryptosuite');
+    const {cryptosuite: eddsaRdfc2022} = await import('@digitalbazaar/eddsa-rdfc-2022-cryptosuite');
     this.map.DataIntegrityProof = DataIntegrityProof;
-    this.map.ecdsaRdfc2019 = cryptosuite;
+    this.map.ecdsaRdfc2019 = ecdsaRdfc2019;
+    this.map.eddsaRdfc2022 = eddsaRdfc2022;
   }
 
   async sign(signerDID: string, toSign: object, ctx: SignContext = {}) {
@@ -74,7 +71,7 @@ export default class VcService {
     if (!did) throw new NotFoundException('Signer DID not found!');
 
     const didDoc = (JSON.parse(did.didDoc as string) as DIDDocument);
-    // Ed25519 signs with Ed25519Signature2020/2018; P-256 (e.g. Azure Key Vault) with DataIntegrityProof / ecdsa-rdfc-2019.
+    // Data Integrity proofs; the cryptosuite follows the key: Ed25519 -> eddsa-rdfc-2022, P-256 (e.g. Azure Key Vault) -> ecdsa-rdfc-2019.
     const active = (await this.registry.findActive(signerDID, 'Ed25519')) ?? (await this.registry.findActive(signerDID, 'P-256'));
     if (!active) {
       throw new BadRequestException(
@@ -84,12 +81,11 @@ export default class VcService {
     }
     await this.signing.assertCanSign(active.id, 'ldp_vc', ctx);
     const verificationMethod = (didDoc.verificationMethod || []).find((vm: any) => vm.id === active.id);
-    const isP256 = active.algorithm === 'P-256';
-    const signatureType = isP256 ? 'DataIntegrityProof' : this.signTypeForKey[verificationMethod?.type];
-    if (!verificationMethod || !signatureType || signatureType === 'RsaSignature2018') {
+    if (!verificationMethod) {
       throw new InternalServerErrorException(`Active key '${active.id}' has no usable verification method on the DID document`);
     }
-    if (!this.map[signatureType]) await this.init();
+    if (!this.map.DataIntegrityProof) await this.init();
+    const cryptosuite = active.algorithm === 'P-256' ? this.map.ecdsaRdfc2019 : this.map.eddsaRdfc2022;
 
     // The suite canonicalises and hashes the document; only those bytes are sent to the key provider.
     const signer = {
@@ -100,9 +96,7 @@ export default class VcService {
     try {
       return await jsigs.sign({...toSign}, {
         purpose: new AssertionProofPurpose(),
-        suite: isP256
-          ? new this.map.DataIntegrityProof({ signer, cryptosuite: this.map.ecdsaRdfc2019 })
-          : new this.map[signatureType]({ signer }),
+        suite: new this.map.DataIntegrityProof({ signer, cryptosuite }),
         documentLoader: this.getDocumentLoader(didDoc),
         addSuiteContext: true,
         compactProof: false
@@ -127,7 +121,7 @@ export default class VcService {
       const verificationMethod =
         (didDocument.verificationMethod || []).find((vm: any) => vm.id === signedDoc?.proof?.verificationMethod)
         ?? didDocument.verificationMethod[0];
-      const suite = await this.getSuite(verificationMethod, signedDoc?.proof?.type);
+      const suite = await this.getSuite(verificationMethod, signedDoc?.proof?.type, signedDoc?.proof?.cryptosuite);
       const signatures = verificationMethod.type === "RsaVerificationKey2018" ? jsigs2: jsigs;
       const results = await signatures.verify(signedDoc, {
         purpose: new AssertionProofPurpose(),
@@ -142,12 +136,12 @@ export default class VcService {
     }
   }
 
-  async getSuite(verificationMethod, signatureType: string) {
+  async getSuite(verificationMethod, signatureType: string, cryptosuite?: string) {
     const supportedSignatures = {
       "Ed25519Signature2020": ["Ed25519VerificationKey2020", "JsonWebKey2020", "Ed25519VerificationKey2018"],
       "Ed25519Signature2018": ["Ed25519VerificationKey2018"],
       "RsaSignature2018": ["RsaVerificationKey2018"],
-      "DataIntegrityProof": ["JsonWebKey2020"],
+      "DataIntegrityProof": ["JsonWebKey2020", "Ed25519VerificationKey2020", "Ed25519VerificationKey2018"],
     };
     if(!(signatureType in supportedSignatures)) {
       throw new NotFoundException("Suite for signature type not found");
@@ -158,7 +152,10 @@ export default class VcService {
     if(!supportedSignatures[signatureType]) await this.init();
     if(signatureType === "DataIntegrityProof") {
       // The verifier reads the public key from the verification method itself (via the document loader).
-      return new this.map.DataIntegrityProof({cryptosuite: this.map.ecdsaRdfc2019});
+      if(!this.map.DataIntegrityProof) await this.init();
+      const suites = {"ecdsa-rdfc-2019": this.map.ecdsaRdfc2019, "eddsa-rdfc-2022": this.map.eddsaRdfc2022};
+      if(!suites[cryptosuite]) throw new NotFoundException(`Cryptosuite '${cryptosuite}' not supported`);
+      return new this.map.DataIntegrityProof({cryptosuite: suites[cryptosuite]});
     }
     let keyPair = await this.map[verificationMethod?.type].from(verificationMethod);
     return new this.map[signatureType]({key: keyPair});

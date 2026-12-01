@@ -42,6 +42,7 @@ export class CredentialsService {
     RsaSignature2018: null,
     DataIntegrityProof: null,
     ecdsaRdfc2019: null,
+    eddsaRdfc2022: null,
     vc: null
   };
   documents: object
@@ -74,9 +75,11 @@ export class CredentialsService {
     this.map.RsaSignature2018 = jsigs.suites.RsaSignature2018;
     this.map.RsaVerificationKey2018 = RSAKeyPair;
     const {DataIntegrityProof} = await import('@digitalbazaar/data-integrity');
-    const {cryptosuite} = await import('@digitalbazaar/ecdsa-rdfc-2019-cryptosuite');
+    const {cryptosuite: ecdsaRdfc2019} = await import('@digitalbazaar/ecdsa-rdfc-2019-cryptosuite');
+    const {cryptosuite: eddsaRdfc2022} = await import('@digitalbazaar/eddsa-rdfc-2022-cryptosuite');
     this.map.DataIntegrityProof = DataIntegrityProof;
-    this.map.ecdsaRdfc2019 = cryptosuite;
+    this.map.ecdsaRdfc2019 = ecdsaRdfc2019;
+    this.map.eddsaRdfc2022 = eddsaRdfc2022;
     this.map.vc = vc;
   }
 
@@ -192,7 +195,7 @@ export class CredentialsService {
 
       // VERIFYING THE JWS
       const vm = did.verificationMethod?.find(d => (d.id === credVerificationMethod || d.id === credVerificationMethod?.id));
-      const suite = await this.getSuite(vm, credToVerify?.proof?.type);
+      const suite = await this.getSuite(vm, credToVerify?.proof?.type, credToVerify?.proof?.cryptosuite);
       let results;
       if(credToVerify?.proof?.type === "RsaSignature2018") {
         this.map.vc._checkCredential({
@@ -498,12 +501,12 @@ export class CredentialsService {
     return this.verifyCredential(stored.signed, stored.status);
   }
 
-  async getSuite(verificationMethod: VerificationMethod, signatureType: string) {
+  async getSuite(verificationMethod: VerificationMethod, signatureType: string, cryptosuite?: string) {
     const supportedSignatures = {
       "Ed25519Signature2020": ["Ed25519VerificationKey2020", "JsonWebKey2020", "Ed25519VerificationKey2018"],
       "Ed25519Signature2018": ["Ed25519VerificationKey2018"],
       "RsaSignature2018": ["RsaVerificationKey2018"],
-      "DataIntegrityProof": ["JsonWebKey2020"],
+      "DataIntegrityProof": ["JsonWebKey2020", "Ed25519VerificationKey2020", "Ed25519VerificationKey2018"],
     };
     if(!(signatureType in supportedSignatures)) {
       throw new NotFoundException("Suite for signature type not found");
@@ -512,9 +515,11 @@ export class CredentialsService {
       throw new NotFoundException("Suite for verification type not found");
     }
     if(signatureType === "DataIntegrityProof") {
-      // ecdsa-rdfc-2019 (P-256): the verifier reads the public key from the verification method via the document loader.
+      // The verifier reads the public key from the verification method via the document loader.
       if(!this.map.DataIntegrityProof) await this.init();
-      return new this.map.DataIntegrityProof({cryptosuite: this.map.ecdsaRdfc2019});
+      const suites = {"ecdsa-rdfc-2019": this.map.ecdsaRdfc2019, "eddsa-rdfc-2022": this.map.eddsaRdfc2022};
+      if(!suites[cryptosuite]) throw new NotFoundException(`Cryptosuite '${cryptosuite}' not supported`);
+      return new this.map.DataIntegrityProof({cryptosuite: suites[cryptosuite]});
     }
     if(!this.map[verificationMethod?.type]) await this.init();
     if(!this.map[verificationMethod?.type]) throw new NotFoundException("Library not loaded");

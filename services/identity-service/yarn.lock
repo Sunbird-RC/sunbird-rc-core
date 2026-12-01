@@ -612,6 +612,15 @@
     jsonld "^9.0.0"
     rdf-canonize "^5.0.0"
 
+"@digitalbazaar/ed25519-multikey@^1.0.0":
+  version "1.3.1"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/ed25519-multikey/-/ed25519-multikey-1.3.1.tgz#905620b8809d39cbab8af880c05059dbcbb05509"
+  integrity sha512-55qIbOaAyswVCFfZ70ap7SN2bDSwYmcVbUtGCrpVF/CjuJ8IPqf6z8fDPJzB+CE7Q896SaZlcDukz4LOwIRCPA==
+  dependencies:
+    "@noble/ed25519" "^1.6.0"
+    base58-universal "^2.0.0"
+    base64url-universal "^2.0.0"
+
 "@digitalbazaar/ed25519-signature-2018@^4.0.0":
   version "4.0.0"
   resolved "https://registry.npmjs.org/@digitalbazaar/ed25519-signature-2018/-/ed25519-signature-2018-4.0.0.tgz"
@@ -654,6 +663,15 @@
     base58-universal "^2.0.0"
     base64url-universal "^2.0.0"
     crypto-ld "^7.0.0"
+
+"@digitalbazaar/eddsa-rdfc-2022-cryptosuite@^1.3.0":
+  version "1.3.0"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/eddsa-rdfc-2022-cryptosuite/-/eddsa-rdfc-2022-cryptosuite-1.3.0.tgz#6c406554e2056d7a78ce06248f0efc6c3419071a"
+  integrity sha512-IcxYKnxYEaJ1xLEcsddIYb+ooQPQ8pM54NKDDH5eDpF8pEY5E/dqrkJv+o6yHUuoXDjwjhvPQSj6nE0rF32Q/w==
+  dependencies:
+    "@digitalbazaar/ed25519-multikey" "^1.0.0"
+    jsonld "^9.0.0"
+    rdf-canonize "^5.0.0"
 
 "@digitalbazaar/http-client@^3.4.1":
   version "3.4.1"
