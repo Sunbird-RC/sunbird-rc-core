@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   Injectable,
   InternalServerErrorException,
@@ -40,6 +41,8 @@ const VC_V1 = 'https://www.w3.org/2018/credentials/v1';
 const VC_V2 = 'https://www.w3.org/ns/credentials/v2';
 const NOTHING_PROMISED = ['NO_STATUS_ENTRY', 'UNSUPPORTED_FORMAT'];
 
+export const LEGACY_DELETE_ACTOR = 'legacy-delete';
+
 @Injectable()
 export class CredentialsService {
   map = {
@@ -60,6 +63,9 @@ export class CredentialsService {
   // mechanism we could not check is rejected. Set to 'true' to accept it
   // (still reported as NOT_CHECKED, never as OK).
   private allowUncheckedStatus = process.env.ALLOW_UNCHECKED_STATUS === 'true';
+  // Every new credential also gets a suspension entry (a position in a second,
+  // reversible list) so it can be suspended later. 'false' turns that off.
+  private suspensionEnabled = process.env.STATUS_SUSPENSION_ENABLED !== 'false';
   // Allowed difference between this server's clock and a credential's / status
   // list's dates (VERIFY_CLOCK_SKEW_SECONDS, default 300).
   private clockSkewMs = () =>
@@ -325,12 +331,18 @@ export class CredentialsService {
       // Which status reference to use. SD-JWT VC carries the IETF Token Status
       // List claim (status.status_list); credentials issued before it existed
       // only have the W3C entry. mdoc has no status mechanism wired.
+      // The IETF claim carries revocation only; a suspension entry exists only as
+      // the W3C entry, so it is checked alongside.
       const tokenRef = isSdJwt ? claims?.status?.status_list : undefined;
+      const w3cStatus = claims?.credentialStatus || claims?.vc?.credentialStatus;
       const credentialStatus = isMdoc
         ? undefined
         : tokenRef
-        ? { type: 'TokenStatusListEntry', idx: tokenRef.idx, uri: tokenRef.uri }
-        : claims?.credentialStatus || claims?.vc?.credentialStatus;
+        ? [
+            { type: 'TokenStatusListEntry', idx: tokenRef.idx, uri: tokenRef.uri },
+            ...[].concat(w3cStatus ?? []).filter((e: any) => e?.statusPurpose === 'suspension'),
+          ]
+        : w3cStatus;
       const issuer = isMdoc ? undefined : tokenClaims?.iss ?? claims?.issuer?.id ?? claims?.issuer;
       const st = await this.evaluateStatus(
         credentialStatus,
@@ -425,8 +437,9 @@ export class CredentialsService {
   // Evaluates the status of a credential. Never returns OK unless a check
   // actually succeeded: anything that cannot be checked is NOT_CHECKED.
   //  - When the credential has a status entry, the list decides. The stored
-  //    state (verify-by-id) can only make the result stricter: REVOKED => FAILED.
-  //    It never turns an unchecked status into OK.
+  //    state (verify-by-id) can only make revocation stricter: REVOKED => FAILED.
+  //    Suspension is different: the stored state decides both ways (ISSUED => OK,
+  //    SUSPENDED => FAILED), because reinstating must not wait for the list.
   //  - With no status entry, the stored state IS the status (this service
   //    records revocations itself): ISSUED => OK, REVOKED => FAILED.
   //  - A credential that declares no status mechanism (or an mdoc) promised
@@ -443,8 +456,23 @@ export class CredentialsService {
     if (entries.length) {
       details = await Promise.all(entries.map((e) => this.checkStatusEntry(e, credentialIssuer)));
       if (dbStatus === VCStatus.REVOKED) details.push({ purpose: 'revocation', result: 'FAILED', reason: 'REVOKED' });
+      // verify-by-id: for suspension the stored state decides in both directions, so a
+      // credential just reinstated (or just suspended) is right at once, before the list catches up
+      if (dbStatus === VCStatus.SUSPENDED || dbStatus === VCStatus.ISSUED) {
+        const hadSuspension = details.some((d) => d.purpose === 'suspension');
+        if (hadSuspension || dbStatus === VCStatus.SUSPENDED) {
+          details = details.filter((d) => d.purpose !== 'suspension');
+          details.push(
+            dbStatus === VCStatus.SUSPENDED
+              ? { purpose: 'suspension', result: 'FAILED', reason: 'SUSPENDED' }
+              : { purpose: 'suspension', result: 'OK', reason: 'DB_STATE' }
+          );
+        }
+      }
     } else if (dbStatus === VCStatus.REVOKED) {
       details = [{ purpose: 'revocation', result: 'FAILED', reason: 'REVOKED' }];
+    } else if (dbStatus === VCStatus.SUSPENDED) {
+      details = [{ purpose: 'suspension', result: 'FAILED', reason: 'SUSPENDED' }];
     } else if (dbStatus === VCStatus.ISSUED) {
       details = [{ purpose: 'revocation', result: 'OK', reason: 'DB_STATE' }];
     } else {
@@ -539,8 +567,10 @@ export class CredentialsService {
     return t > Date.now() + this.clockSkewMs() ? 'NOK' : 'OK';
   }
 
-  // `revoked` is kept for existing callers (deprecated, use `status`): it is
-  // omitted when status is NOT_CHECKED, as before.
+  // `revoked` is kept for existing callers (deprecated, use `status`): it only
+  // reflects revocation, and is omitted when revocation was not checked.
+  // `suspended` does the same for suspension, and appears only when a
+  // suspension was checked or is recorded.
   private buildVerifyResult(
     dbStatus: VCStatus | undefined,
     st: Awaited<ReturnType<CredentialsService['evaluateStatus']>>,
@@ -549,12 +579,19 @@ export class CredentialsService {
     validFrom: 'OK' | 'NOK',
     extraChecks: Record<string, string> = {}
   ) {
+    const outcome = (purpose: string) => {
+      const d = st.details.filter((x) => x.purpose === purpose);
+      return d.some((x) => x.result === 'FAILED') ? 'NOK' : d.length && d.every((x) => x.result === 'OK') ? 'OK' : undefined;
+    };
+    const revoked = outcome('revocation');
+    const suspended = outcome('suspension');
     return {
       verified: proofOk && expired === 'OK' && validFrom === 'OK' && st.accepted,
       status: dbStatus,
       checks: [
         {
-          ...(st.status !== 'NOT_CHECKED' && { revoked: st.status === 'FAILED' ? 'NOK' : 'OK' }),
+          ...(revoked && { revoked }),
+          ...(suspended && { suspended }),
           status: st.status,
           statusAccepted: st.accepted,
           statusDetails: st.details,
@@ -706,13 +743,27 @@ export class CredentialsService {
     // mdoc carries no status reference, so it does not take a list position.
     let statusListCredential: string | undefined;
     let statusListIndex: number | undefined;
+    let suspensionListCredential: string | undefined;
+    let suspensionListIndex: number | undefined;
     if (this.statusListEnabled && format !== 'mso_mdoc') {
       try {
         const allocation = await this.statusListService.allocateIndex(issuerId);
         statusListCredential = allocation.statusListCredential;
         statusListIndex = allocation.index;
-        (credInReq as any).credentialStatus =
-          this.statusListService.buildCredentialStatus(statusListCredential, statusListIndex);
+        const entry = this.statusListService.buildCredentialStatus(statusListCredential, statusListIndex);
+        if (this.suspensionEnabled) {
+          // a second position in the issuer's suspension list; entries are signed
+          // with the credential, so a suspension entry cannot be added later
+          const suspension = await this.statusListService.allocateIndex(issuerId, 'suspension');
+          suspensionListCredential = suspension.statusListCredential;
+          suspensionListIndex = suspension.index;
+          (credInReq as any).credentialStatus = [
+            entry,
+            this.statusListService.buildCredentialStatus(suspensionListCredential, suspensionListIndex, 'suspension'),
+          ];
+        } else {
+          (credInReq as any).credentialStatus = entry;
+        }
         // Bitstring Status List is defined for VC Data Model 2.0 only, so a
         // JSON-LD or JWT credential with a status entry is issued as 2.0.
         // (SD-JWT VC uses the IETF Token Status List claim instead.)
@@ -777,6 +828,8 @@ export class CredentialsService {
         enveloped: signResult.enveloped,
         statusListCredential,
         statusListIndex,
+        suspensionListCredential,
+        suspensionListIndex,
         tags: issueRequest.tags,
       },
     });
@@ -808,19 +861,49 @@ export class CredentialsService {
     };
   }
 
-  async deleteCredential(id: string) {
+  // Revocation is permanent and works from any state, including SUSPENDED.
+  // Revoking an already revoked credential succeeds and changes nothing (no
+  // new history entry), through /revoke and DELETE alike.
+  // The old DELETE route sends no actor, so its history entries say 'legacy-delete'.
+  async deleteCredential(id: string, actor: string = LEGACY_DELETE_ACTOR, reason?: string) {
+    return (await this.revokeWithPrevious(id, actor, reason)).credential;
+  }
+
+  private async revokeWithPrevious(id: string, actor: string, reason?: string) {
     try {
+      const before = await this.prisma.verifiableCredentials.findUnique({
+        where: { id },
+        select: { status: true },
+      });
+      if (!before) throw new NotFoundException('Credential not found');
       // The DB update is the revocation. statusListSynced=false marks that the
       // published list still has to catch up; the sync worker retries it if
       // the immediate attempt below fails.
-      const credential = await this.prisma.verifiableCredentials.update({
-        where: { id: id },
-        data: {
-          status: 'REVOKED',
-          statusListSynced: false,
-          updated_at: new Date(), // when it became pending, for the stale-revocation alert
-        },
-      });
+      const [credential] = await this.prisma.$transaction([
+        this.prisma.verifiableCredentials.update({
+          where: { id: id },
+          data: {
+            status: 'REVOKED',
+            statusListSynced: false,
+            updated_at: new Date(), // when it became pending, for the stale-revocation alert
+          },
+        }),
+        // an already revoked credential changed nothing, so it adds no history
+        ...(before.status !== VCStatus.REVOKED
+          ? [
+              this.prisma.credentialStatusEvents.create({
+                data: {
+                  credentialId: id,
+                  action: 'REVOKE',
+                  fromStatus: before.status,
+                  toStatus: VCStatus.REVOKED,
+                  actor,
+                  reason: reason ?? null,
+                },
+              }),
+            ]
+          : []),
+      ]);
       if (
         this.statusListEnabled &&
         credential.statusListCredential != null &&
@@ -832,11 +915,103 @@ export class CredentialsService {
           this.logger.error('Error updating status list on revoke; worker will retry', err);
         }
       }
-      return credential;
+      return { credential, previousStatus: before.status };
     } catch (err) {
       this.logger.error('Error revoking/soft deleting the credential: ', err);
+      if (err instanceof HttpException && err.getStatus() < 500) throw err;
       throw new InternalServerErrorException('Error deleting the credential.');
     }
+  }
+
+  // actor and reason are required so every change in the history says who and why
+  private requireWho(body: { actor?: string; reason?: string } | undefined) {
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null);
+    const actor = text(body?.actor, 256);
+    const reason = text(body?.reason, 1000);
+    if (!actor || !reason) {
+      throw new BadRequestException('actor and reason are required (non-empty text; reason up to 1000 characters)');
+    }
+    return { actor, reason };
+  }
+
+  async revokeCredential(id: string, body: { actor?: string; reason?: string }) {
+    const { actor, reason } = this.requireWho(body);
+    const { credential, previousStatus } = await this.revokeWithPrevious(id, actor, reason);
+    return { id, status: credential.status, previousStatus, action: 'REVOKE', actor, reason };
+  }
+
+  async suspendCredential(id: string, body: { actor?: string; reason?: string }) {
+    return this.changeSuspension(id, 'SUSPEND', body);
+  }
+
+  async reinstateCredential(id: string, body: { actor?: string; reason?: string }) {
+    return this.changeSuspension(id, 'REINSTATE', body);
+  }
+
+  // SUSPEND: ISSUED -> SUSPENDED, REINSTATE: SUSPENDED -> ISSUED. A revoked
+  // credential never leaves REVOKED, here or anywhere else.
+  // The state change and its history entry are written in one transaction. The
+  // state change only applies if the credential is still in the state we
+  // checked, so two requests racing cannot both succeed. The suspension list
+  // catches up right after, and through the sync worker if that fails.
+  private async changeSuspension(id: string, action: 'SUSPEND' | 'REINSTATE', body: { actor?: string; reason?: string }) {
+    const { actor, reason } = this.requireWho(body);
+    const from = action === 'SUSPEND' ? VCStatus.ISSUED : VCStatus.SUSPENDED;
+    const to = action === 'SUSPEND' ? VCStatus.SUSPENDED : VCStatus.ISSUED;
+
+    const cred = await this.prisma.verifiableCredentials.findUnique({
+      where: { id },
+      select: { status: true, suspensionListCredential: true, suspensionListIndex: true },
+    });
+    if (!cred) throw new NotFoundException('Credential not found');
+    if (cred.status === VCStatus.REVOKED) {
+      throw new ConflictException('This credential is revoked. Revocation is permanent: it cannot be suspended or reinstated.');
+    }
+    if (cred.status !== from) {
+      throw new ConflictException(`Cannot ${action.toLowerCase()} a credential that is ${cred.status}; it must be ${from}.`);
+    }
+    if (action === 'SUSPEND' && (cred.suspensionListCredential == null || cred.suspensionListIndex == null)) {
+      throw new ConflictException(
+        'This credential was issued without a suspension entry, so it cannot be suspended. Revoke it and issue a new one.'
+      );
+    }
+
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const changed = await tx.verifiableCredentials.updateMany({
+          where: { id, status: from },
+          data: { status: to, suspensionListSynced: false, updated_at: new Date() },
+        });
+        if (changed.count !== 1) {
+          throw new ConflictException('The credential changed while this request was running; check its status and try again.');
+        }
+        await tx.credentialStatusEvents.create({
+          data: { credentialId: id, action, fromStatus: from, toStatus: to, actor, reason },
+        });
+      });
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      this.logger.error(`Error during ${action.toLowerCase()}`, err);
+      throw new InternalServerErrorException(`Error during ${action.toLowerCase()}`);
+    }
+
+    if (this.statusListEnabled && cred.suspensionListCredential != null) {
+      try {
+        await this.statusListService.applyPendingSuspensions(cred.suspensionListCredential);
+      } catch (err) {
+        this.logger.error('Error updating suspension list; worker will retry', err);
+      }
+    }
+    return { id, status: to, previousStatus: from, action, actor, reason };
+  }
+
+  async getStatusHistory(id: string) {
+    const exists = await this.prisma.verifiableCredentials.findUnique({ where: { id }, select: { id: true } });
+    if (!exists) throw new NotFoundException('Credential not found');
+    return this.prisma.credentialStatusEvents.findMany({
+      where: { credentialId: id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
   }
 
   async getCredentialsBySubjectOrIssuer(

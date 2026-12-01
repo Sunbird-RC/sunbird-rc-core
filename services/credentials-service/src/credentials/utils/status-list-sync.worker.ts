@@ -2,13 +2,13 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { StatusListService } from './status-list.service';
 
 // Keeps published status lists in step with the database.
-//  - every STATUS_SYNC_INTERVAL_MS (default 1 min): applies revocations that are
-//    in the DB but not yet on their list, and raises an alert when one has been
+//  - every STATUS_SYNC_INTERVAL_MS (default 1 min): applies revocations and
+//    suspension changes that are in the DB but not yet on their list, and raises an alert when one has been
 //    waiting longer than STATUS_SYNC_ALERT_AFTER_MS.
 //  - every STATUS_RECONCILE_INTERVAL_MS (default 6 h): compares the DB with every
 //    list in both directions (see StatusListService.reconcile).
 // 0 turns a job off. Safe on several replicas: list updates are compare-and-swap
-// and re-applying a bit is harmless. Nothing here ever turns a bit off.
+// and re-applying a bit is harmless. Nothing here ever turns a revocation bit off.
 @Injectable()
 export class StatusListSyncWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(StatusListSyncWorker.name);
@@ -43,6 +43,8 @@ export class StatusListSyncWorker implements OnModuleInit, OnModuleDestroy {
     try {
       const applied = await this.statusList.applyPendingRevocations();
       if (applied) this.logger.log(`Applied ${applied} pending revocation(s) to status lists`);
+      const suspended = await this.statusList.applyPendingSuspensions();
+      if (suspended) this.logger.log(`Applied ${suspended} pending suspension change(s) to status lists`);
       await this.statusList.alertOnStalePending();
     } catch (err) {
       this.logger.error('Status list sync failed', err);

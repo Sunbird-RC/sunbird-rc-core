@@ -56,6 +56,24 @@ export class RevocationList {
     return deflateSync(Buffer.from(bytes)).toString('base64url');
   }
 
+  // Same, with 2 bits per credential (the IETF registered values):
+  // 0 valid, 1 invalid (revoked), 2 suspended. Revocation wins over suspension.
+  encodeStatusList2Bit(suspended: Iterable<number> = []) {
+    const length = this.bitstring.length;
+    const bytes = new Uint8Array(Math.ceil((length * 2) / 8));
+    const put = (i: number, v: number) => {
+      bytes[(i * 2) >> 3] |= v << ((i * 2) & 7);
+    };
+    for (const i of suspended) if (i >= 0 && i < length) put(i, 2);
+    for (let i = 0; i < length; i++) {
+      if (this.bitstring.get(i)) {
+        bytes[(i * 2) >> 3] &= ~(3 << ((i * 2) & 7));
+        put(i, 1);
+      }
+    }
+    return deflateSync(Buffer.from(bytes)).toString('base64url');
+  }
+
   // Bitstring Status List: multibase base64url ('u' prefix) of the gzipped bits.
   async encodeMultibase() {
     return MULTIBASE_BASE64URL + (await this.encode());

@@ -17,6 +17,7 @@ export interface StatusCheckOutcome {
 const MAX_CAS_ATTEMPTS = 5;
 const MAX_RANDOM_TRIES = 50;
 const BITSTRING = 'BitstringStatusList';
+export type StatusPurpose = 'revocation' | 'suspension';
 // W3C Bitstring Status List minimum is 131,072 entries (16 KB) for group privacy.
 const listLength = () => Number(process.env.STATUS_LIST_LENGTH) || 131072;
 // A list is retired once this fraction of it has been handed out. Indexes are
@@ -38,6 +39,7 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 //  - allocateIndex(): reserve a random free bit for a newly issued VC
 //  - buildCredentialStatus(): the `credentialStatus` entry embedded in the VC
 //  - setRevoked / applyPendingRevocations(): flip bits + re-sign the list
+//  - applyPendingSuspensions(): make the suspension list match the database, both ways
 //  - checkBit(): tri-state lookup used by verification
 // New lists are W3C BitstringStatusList. Lists created before are
 // RevocationList2020: still read and revoked, never allocated from again.
@@ -67,8 +69,9 @@ export class StatusListService {
     return ref;
   }
 
-  // Reserve a random free index in the issuer's current list, creating the
-  // list on first use and when the current one is a legacy list or full.
+  // Reserve a random free index in the issuer's current list for a purpose
+  // (revocation or suspension: each has its own list), creating the list on
+  // first use and when the current one is a legacy list or full.
   //
   // One database transaction does both steps, so a failure can never leave the
   // counter advanced without a position claimed:
@@ -78,12 +81,15 @@ export class StatusListService {
   // Random (not sequential) so an index reveals neither when a credential was
   // issued nor how many share the list.
   async allocateIndex(
-    issuer: string
+    issuer: string,
+    purpose: StatusPurpose = 'revocation'
   ): Promise<{ statusListCredential: string; index: number }> {
     for (let round = 0; round < 10; round++) {
-      const info = await this.prisma.revocationLists.findUnique({ where: { issuer } });
+      const info = await this.prisma.revocationLists.findUnique({
+        where: { issuer_purpose: { issuer, purpose } },
+      });
       if (!info || info.latestListFormat !== BITSTRING) {
-        await this.rotateList(issuer, info?.latestRevocationListId);
+        await this.rotateList(issuer, purpose, info?.latestRevocationListId);
         continue;
       }
       const listId = info.latestRevocationListId;
@@ -91,7 +97,7 @@ export class StatusListService {
       const index = await this.prisma.$transaction(
         async (tx) => {
           const slot = await tx.revocationLists.updateMany({
-            where: { issuer, latestRevocationListId: listId, lastCredentialIdx: { lt: capacity } },
+            where: { issuer, purpose, latestRevocationListId: listId, lastCredentialIdx: { lt: capacity } },
             data: { lastCredentialIdx: { increment: 1 } },
           });
           if (slot.count === 0) return null; // full, or another caller already moved to a new list
@@ -109,7 +115,7 @@ export class StatusListService {
         { maxWait: 30000, timeout: 30000 }
       );
       if (index === null) {
-        await this.rotateList(issuer, listId);
+        await this.rotateList(issuer, purpose, listId);
         continue;
       }
       return { statusListCredential: listId, index };
@@ -124,31 +130,33 @@ export class StatusListService {
   // creating (and signing) a list only for all but one to be thrown away.
   private rotating = new Map<string, Promise<void>>();
 
-  private rotateList(issuer: string, observedListId?: string): Promise<void> {
-    const inflight = this.rotating.get(issuer);
+  private rotateList(issuer: string, purpose: StatusPurpose, observedListId?: string): Promise<void> {
+    const key = `${issuer}|${purpose}`;
+    const inflight = this.rotating.get(key);
     if (inflight) return inflight;
-    const p = this.doRotateList(issuer, observedListId).finally(() => this.rotating.delete(issuer));
-    this.rotating.set(issuer, p);
+    const p = this.doRotateList(issuer, purpose, observedListId).finally(() => this.rotating.delete(key));
+    this.rotating.set(key, p);
     return p;
   }
 
-  private async doRotateList(issuer: string, observedListId?: string) {
-    const current = await this.prisma.revocationLists.findUnique({ where: { issuer } });
+  private async doRotateList(issuer: string, purpose: StatusPurpose, observedListId?: string) {
+    const head = { issuer_purpose: { issuer, purpose } };
+    const current = await this.prisma.revocationLists.findUnique({ where: head });
     if (current && observedListId && current.latestRevocationListId !== observedListId) return;
     try {
-      await this.createNewList(issuer);
+      await this.createNewList(issuer, purpose);
     } catch (err) {
-      const now = await this.prisma.revocationLists.findUnique({ where: { issuer } });
+      const now = await this.prisma.revocationLists.findUnique({ where: head });
       if (!now || now.latestRevocationListId === observedListId) throw err;
     }
   }
 
-  buildCredentialStatus(statusListCredential: string, index: number) {
+  buildCredentialStatus(statusListCredential: string, index: number, purpose: StatusPurpose = 'revocation') {
     const ref = this.publicRef(statusListCredential);
     return {
       id: `${ref}#${index}`,
       type: 'BitstringStatusListEntry',
-      statusPurpose: 'revocation',
+      statusPurpose: purpose,
       statusListIndex: `${index}`,
       statusListCredential: ref,
     };
@@ -198,7 +206,7 @@ export class StatusListService {
       }
       if (index < 0 || index >= decoded.length) return notChecked('RANGE_ERROR');
       return decoded.isRevoked(index)
-        ? { result: 'FAILED', reason: 'REVOKED' }
+        ? { result: 'FAILED', reason: purpose === 'suspension' ? 'SUSPENDED' : 'REVOKED' }
         : { result: 'OK' };
     } catch (err) {
       this.logger.error('Error reading status list', err);
@@ -210,22 +218,55 @@ export class StatusListService {
     return this.setRevokedBatch(statusListCredential, [index], issuer);
   }
 
-  // Sets several bits with one re-sign. Revocation is permanent: this only ever
-  // turns bits on, and no code path in this service turns a revocation bit off. The write is a compare-and-swap on the
-  // encoded list: if another writer changed the list after we read it, our
-  // update matches no row and we redo the read-modify-sign on fresh data
-  // (previously the last writer silently overwrote the other's revocation).
+  // Sets several revocation bits with one re-sign. Revocation is permanent: this
+  // only ever turns bits on, and no code path turns a revocation bit off.
   async setRevokedBatch(statusListCredential: string, indexes: number[], issuer: string) {
+    return this.writeBits(
+      statusListCredential,
+      indexes.map((index) => ({ index, value: true })),
+      issuer,
+      'revocation'
+    );
+  }
+
+  // Makes bits of a SUSPENSION list match the given values (1 = suspended), both
+  // ways: this is the only place a bit is ever turned off, and it refuses any
+  // list that is not a suspension list.
+  async setSuspendedBatch(
+    statusListCredential: string,
+    updates: { index: number; value: boolean }[],
+    issuer: string
+  ) {
+    return this.writeBits(statusListCredential, updates, issuer, 'suspension');
+  }
+
+  // One re-sign for several bits. The write is a compare-and-swap on the encoded
+  // list: if another writer changed the list after we read it, our update
+  // matches no row and we redo the read-modify-sign on fresh data (previously
+  // the last writer silently overwrote the other's change).
+  private async writeBits(
+    statusListCredential: string,
+    updates: { index: number; value: boolean }[],
+    issuer: string,
+    purpose: StatusPurpose
+  ) {
+    if (purpose === 'revocation' && updates.some((u) => !u.value)) {
+      throw new InternalServerErrorException('A revocation bit is never turned off');
+    }
     try {
       for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
         const listVc = await this.prisma.verifiableCredentials.findUnique({
           where: { id: statusListCredential },
         });
         if (!listVc) throw new InternalServerErrorException('Status list credential not found');
+        const listPurposes = [].concat((listVc.subject as any)?.statusPurpose ?? 'revocation');
+        if (!listPurposes.includes(purpose)) {
+          throw new InternalServerErrorException(`Status list ${statusListCredential} is not a ${purpose} list`);
+        }
         const encodedList = (listVc.subject as any).encodedList;
         const decoded = await this.rl.decodeList({ encodedList });
-        if (indexes.every((i) => decoded.isRevoked(i))) return; // already applied, no re-sign
-        indexes.forEach((i) => decoded.setRevoked(i, true));
+        if (updates.every((u) => decoded.isRevoked(u.index) === u.value)) return; // already applied, no re-sign
+        updates.forEach((u) => decoded.setRevoked(u.index, u.value));
         const bitstring = this.isBitstringList(listVc);
         const updatedEncoded = bitstring ? await decoded.encodeMultibase() : await decoded.encode();
 
@@ -234,7 +275,8 @@ export class StatusListService {
           bitstring,
           (listVc.signed as any)?.id ?? statusListCredential,
           issuer,
-          updatedEncoded
+          updatedEncoded,
+          purpose
         );
         const signedList = await this.signList(skeleton, issuer);
 
@@ -254,7 +296,7 @@ export class StatusListService {
       }
       throw new Error('too many concurrent updates');
     } catch (err) {
-      this.logger.error('Error setting revocation bit', err);
+      this.logger.error(`Error setting ${purpose} bit`, err);
       throw new InternalServerErrorException('Error updating status list');
     }
   }
@@ -295,11 +337,54 @@ export class StatusListService {
     return applied;
   }
 
+  // Suspensions and reinstatements still to reach their list. The database is
+  // the truth: a credential is suspended while its row says SUSPENDED, so the
+  // bit to write is read from the row now, not from whatever started the
+  // change. A row is marked synced only if its state did not change meanwhile.
+  // Revoked rows are skipped: revocation overrides, and their suspension bit
+  // no longer matters.
+  async applyPendingSuspensions(suspensionListCredential?: string, limit = 500): Promise<number> {
+    const pending = await this.prisma.verifiableCredentials.findMany({
+      where: {
+        status: { in: [VCStatus.SUSPENDED, VCStatus.ISSUED] },
+        suspensionListSynced: false,
+        suspensionListIndex: { not: null },
+        suspensionListCredential: suspensionListCredential ?? { not: null },
+      },
+      select: { id: true, issuer: true, status: true, suspensionListCredential: true, suspensionListIndex: true },
+      take: limit,
+    });
+    const byList = new Map<string, typeof pending>();
+    for (const c of pending) {
+      byList.set(c.suspensionListCredential, [...(byList.get(c.suspensionListCredential) ?? []), c]);
+    }
+    let applied = 0;
+    for (const [listId, creds] of byList) {
+      try {
+        await this.setSuspendedBatch(
+          listId,
+          creds.map((c) => ({ index: c.suspensionListIndex, value: c.status === VCStatus.SUSPENDED })),
+          creds[0].issuer
+        );
+        for (const c of [...creds].sort((x, y) => (x.id < y.id ? -1 : 1))) {
+          const done = await this.prisma.verifiableCredentials.updateMany({
+            where: { id: c.id, status: c.status },
+            data: { suspensionListSynced: true },
+          });
+          applied += done.count;
+        }
+      } catch (err) {
+        this.logger.error(`Could not apply ${creds.length} pending suspension change(s) to ${listId}; will retry`, err);
+      }
+    }
+    return applied;
+  }
+
   private isBitstringList(listVc: { type: string[] }) {
     return [].concat(listVc.type).includes('BitstringStatusListCredential');
   }
 
-  private async createNewList(issuer: string) {
+  private async createNewList(issuer: string, purpose: StatusPurpose) {
     let credDID: ReadonlyArray<DIDDocument>;
     try {
       credDID = await this.identityUtilsService.generateDID(['status list']);
@@ -310,11 +395,12 @@ export class StatusListService {
     const listId = credDID[0]?.id; // internal id (DB key); the signed list's id is publicRef(listId)
     const length = listLength();
     const list = this.rl.createList({ length });
-    const skeleton = this.listSkeleton(true, this.publicRef(listId), issuer, await list.encodeMultibase());
+    const skeleton = this.listSkeleton(true, this.publicRef(listId), issuer, await list.encodeMultibase(), purpose);
     const signedList = await this.signList(skeleton, issuer);
 
     try {
-      const existing = await this.prisma.revocationLists.findUnique({ where: { issuer } });
+      const head = { issuer_purpose: { issuer, purpose } };
+      const existing = await this.prisma.revocationLists.findUnique({ where: head });
       const listFields = {
         latestRevocationListId: listId,
         lastCredentialIdx: 0,
@@ -334,26 +420,32 @@ export class StatusListService {
             proof: signedList.proof as Proof,
             credential_schema: '',
             signed: signedList as object,
-            tags: ['BitstringStatusListCredential', BITSTRING],
+            tags: ['BitstringStatusListCredential', BITSTRING, purpose],
           },
         }),
         existing
           ? this.prisma.revocationLists.update({
-              where: { issuer },
+              where: head,
               data: { ...listFields, allRevocationLists: [listId, ...existing.allRevocationLists] },
             })
           : this.prisma.revocationLists.create({
-              data: { issuer, ...listFields, allRevocationLists: [listId] },
+              data: { issuer, purpose, ...listFields, allRevocationLists: [listId] },
             }),
       ]);
     } catch (err) {
       this.logger.error('Error persisting status list', err);
       throw new InternalServerErrorException('Error persisting status list');
     }
-    return await this.prisma.revocationLists.findUnique({ where: { issuer } });
+    return await this.prisma.revocationLists.findUnique({ where: { issuer_purpose: { issuer, purpose } } });
   }
 
-  private listSkeleton(bitstring: boolean, id: string, issuer: string, encodedList: string): any {
+  private listSkeleton(
+    bitstring: boolean,
+    id: string,
+    issuer: string,
+    encodedList: string,
+    purpose: StatusPurpose = 'revocation'
+  ): any {
     if (!bitstring) {
       return {
         '@context': [
@@ -376,7 +468,7 @@ export class StatusListService {
       credentialSubject: {
         id: `${id}#list`,
         type: BITSTRING,
-        statusPurpose: 'revocation',
+        statusPurpose: purpose,
         encodedList,
         ttl: listTtlSeconds() * 1000, // W3C ttl is in milliseconds
       },
@@ -424,8 +516,18 @@ export class StatusListService {
     if (!listVc) return null;
     const encodedList = (listVc.subject as any)?.encodedList;
     if (!encodedList) return null;
+    // The token is built from a revocation list (plus the database's suspended
+    // rows); a suspension list served this way would read as revoked.
+    if (!([].concat((listVc.subject as any)?.statusPurpose ?? 'revocation') as string[]).includes('revocation')) return null;
     const ttl = listTtlSeconds();
-    const etag = `"${sha256(`${id}|${encodedList}|token`).slice(0, 32)}"`;
+    // Suspension is read from the database, so the token shows it at once
+    // (the W3C suspension list may still be catching up).
+    const suspendedRows = await this.prisma.verifiableCredentials.findMany({
+      where: { statusListCredential: id, status: VCStatus.SUSPENDED },
+      select: { statusListIndex: true },
+    });
+    const suspended = suspendedRows.map((r) => r.statusListIndex).filter((i) => i !== null && i !== undefined).sort((a, b) => a - b);
+    const etag = `"${sha256(`${id}|${encodedList}|token2|${suspended.join(',')}`).slice(0, 32)}"`;
     const cached = this.tokenCache.get(etag);
     if (cached && Date.now() - cached.at < ttl * 1000) return { token: cached.token, ttl, etag };
 
@@ -440,7 +542,7 @@ export class StatusListService {
         iat,
         exp: iat + TOKEN_EXP_SECONDS,
         ttl, // IETF ttl is in seconds
-        status_list: { bits: 1, lst: decoded.encodeStatusList() },
+        status_list: { bits: 2, lst: decoded.encodeStatusList2Bit(suspended) },
       },
       { typ: 'statuslist+jwt' }
     );
@@ -449,45 +551,64 @@ export class StatusListService {
     return { token, ttl, etag };
   }
 
-  // Revocations in the DB that have not reached their list yet.
+  // Revocations and suspension changes in the DB that have not reached their list yet.
   async pendingStats(): Promise<{ count: number; oldestAgeMs: number | null }> {
-    const where = {
+    const revocations = {
       status: VCStatus.REVOKED,
       statusListSynced: false,
       statusListIndex: { not: null },
     };
-    const [count, oldest] = await Promise.all([
-      this.prisma.verifiableCredentials.count({ where }),
+    const suspensions = {
+      status: { in: [VCStatus.SUSPENDED, VCStatus.ISSUED] },
+      suspensionListSynced: false,
+      suspensionListIndex: { not: null },
+    };
+    const [rc, sc, ro, so] = await Promise.all([
+      this.prisma.verifiableCredentials.count({ where: revocations }),
+      this.prisma.verifiableCredentials.count({ where: suspensions }),
       this.prisma.verifiableCredentials.findFirst({
-        where,
+        where: revocations,
+        orderBy: { updated_at: 'asc' },
+        select: { updated_at: true },
+      }),
+      this.prisma.verifiableCredentials.findFirst({
+        where: suspensions,
         orderBy: { updated_at: 'asc' },
         select: { updated_at: true },
       }),
     ]);
-    const at = oldest?.updated_at ? new Date(oldest.updated_at).getTime() : null;
-    return { count, oldestAgeMs: at === null ? null : Date.now() - at };
+    const times = [ro, so]
+      .map((r) => (r?.updated_at ? new Date(r.updated_at).getTime() : null))
+      .filter((t): t is number => t !== null);
+    return { count: rc + sc, oldestAgeMs: times.length ? Date.now() - Math.min(...times) : null };
   }
 
-  // Logs an alert when a revocation has been waiting too long. Returns whether it fired.
+  // Logs an alert when a status change has been waiting too long. Returns whether it fired.
   async alertOnStalePending(): Promise<boolean> {
     const { count, oldestAgeMs } = await this.pendingStats();
     if (!count || oldestAgeMs === null || oldestAgeMs < alertAfterMs()) return false;
     this.logger.error(
-      `STATUS_SYNC_ALERT ${count} revocation(s) not on their status list, oldest waiting ${Math.round(oldestAgeMs / 1000)}s`
+      `STATUS_SYNC_ALERT ${count} status change(s) not on their status list, oldest waiting ${Math.round(oldestAgeMs / 1000)}s`
     );
     return true;
   }
 
-  // Full comparison of the database against every published list, both ways:
+  // Full comparison of the database against every published list, both ways.
+  // Revocation lists:
   //  - revoked in the DB but the bit is off: flagged and applied again
   //  - bit on but no revoked credential in the DB: reported, NEVER cleared
   //    (revocation is permanent; a person must look at it)
+  // Suspension lists (reversible, so the DB wins in both directions):
+  //  - suspended in the DB but the bit is off, or the bit is on for a credential
+  //    that is not suspended: flagged and applied again
+  //  - bit on for a position no credential holds: reported
   async reconcile(): Promise<{ lists: number; reapplied: number; unexplainedBits: number }> {
     const rows = await this.prisma.revocationLists.findMany();
     let lists = 0;
     let reapplied = 0;
     let unexplainedBits = 0;
     for (const row of rows) {
+      const suspension = row.purpose === 'suspension';
       for (const listId of row.allRevocationLists) {
         const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id: listId } });
         const encodedList = (listVc?.subject as any)?.encodedList;
@@ -500,25 +621,44 @@ export class StatusListService {
         const setBits = new Set<number>();
         for (let i = 0; i < decoded.length; i++) if (decoded.isRevoked(i)) setBits.add(i);
 
-        const revoked = await this.prisma.verifiableCredentials.findMany({
-          where: { statusListCredential: listId, status: VCStatus.REVOKED, statusListIndex: { not: null } },
-          select: { id: true, statusListIndex: true },
-        });
-        const missing = revoked.filter((c) => !setBits.has(c.statusListIndex));
-        for (const id of missing.map((c) => c.id).sort()) {
-          await this.prisma.verifiableCredentials.update({ where: { id }, data: { statusListSynced: false } });
-        }
-        if (missing.length) {
-          await this.applyPendingRevocations(listId);
-          reapplied += missing.length;
+        let known: Set<number>;
+        if (suspension) {
+          const held = await this.prisma.verifiableCredentials.findMany({
+            where: { suspensionListCredential: listId, suspensionListIndex: { not: null } },
+            select: { id: true, status: true, suspensionListIndex: true },
+          });
+          known = new Set(held.map((c) => c.suspensionListIndex));
+          const wrong = held.filter(
+            (c) => c.status !== VCStatus.REVOKED && setBits.has(c.suspensionListIndex) !== (c.status === VCStatus.SUSPENDED)
+          );
+          for (const id of wrong.map((c) => c.id).sort()) {
+            await this.prisma.verifiableCredentials.update({ where: { id }, data: { suspensionListSynced: false } });
+          }
+          if (wrong.length) {
+            await this.applyPendingSuspensions(listId);
+            reapplied += wrong.length;
+          }
+        } else {
+          const revoked = await this.prisma.verifiableCredentials.findMany({
+            where: { statusListCredential: listId, status: VCStatus.REVOKED, statusListIndex: { not: null } },
+            select: { id: true, statusListIndex: true },
+          });
+          known = new Set(revoked.map((c) => c.statusListIndex));
+          const missing = revoked.filter((c) => !setBits.has(c.statusListIndex));
+          for (const id of missing.map((c) => c.id).sort()) {
+            await this.prisma.verifiableCredentials.update({ where: { id }, data: { statusListSynced: false } });
+          }
+          if (missing.length) {
+            await this.applyPendingRevocations(listId);
+            reapplied += missing.length;
+          }
         }
 
-        const explained = new Set(revoked.map((c) => c.statusListIndex));
-        const unexplained = [...setBits].filter((i) => !explained.has(i));
+        const unexplained = [...setBits].filter((i) => !known.has(i));
         if (unexplained.length) {
           unexplainedBits += unexplained.length;
           this.logger.error(
-            `STATUS_RECONCILE_ALERT list ${listId}: ${unexplained.length} bit(s) set with no revoked credential in the database (e.g. ${unexplained.slice(0, 10).join(', ')}); bits are never cleared automatically`
+            `STATUS_RECONCILE_ALERT list ${listId}: ${unexplained.length} bit(s) set with no matching credential in the database (e.g. ${unexplained.slice(0, 10).join(', ')}); bits are never cleared automatically`
           );
         }
       }

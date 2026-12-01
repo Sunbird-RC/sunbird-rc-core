@@ -26,6 +26,10 @@ describe('CredentialsController', () => {
             getCredentialById: jest.fn(),
             issueCredential: jest.fn(),
             deleteCredential: jest.fn(),
+            revokeCredential: jest.fn(),
+            suspendCredential: jest.fn(),
+            reinstateCredential: jest.fn(),
+            getStatusHistory: jest.fn(),
             verifyCredentialById: jest.fn(),
             verifyCredential: jest.fn(),
             getRevocationList: jest.fn(),
@@ -143,6 +147,28 @@ describe('CredentialsController', () => {
       const result = await controller.deleteCredential(id);
       expect(result).toBe(expectedResult);
       expect(service.deleteCredential).toHaveBeenCalledWith(id);
+    });
+  });
+
+  describe('suspend, reinstate, revoke and history', () => {
+    const body = { actor: 'registrar', reason: 'under review' };
+
+    it.each([
+      ['suspendCredential', 'suspendCredential'],
+      ['reinstateCredential', 'reinstateCredential'],
+      ['revokeCredential', 'revokeCredential'],
+    ])('%s passes the id and the who/why body to the service', async (method, serviceMethod) => {
+      const out = { id: 'c1' };
+      jest.spyOn(service, serviceMethod as any).mockResolvedValue(out as any);
+      expect(await (controller as any)[method]('c1', body)).toBe(out);
+      expect((service as any)[serviceMethod]).toHaveBeenCalledWith('c1', body);
+    });
+
+    it('status history returns what the service returns', async () => {
+      const events = [{ action: 'SUSPEND' }];
+      jest.spyOn(service, 'getStatusHistory').mockResolvedValue(events as any);
+      expect(await controller.getStatusHistory('c1')).toBe(events);
+      expect(service.getStatusHistory).toHaveBeenCalledWith('c1');
     });
   });
 

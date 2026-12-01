@@ -23,6 +23,7 @@ import { GetCredentialsByTagsResponseDTO } from './dto/getCredentialsByTags.dto'
 import { GetCredentialByIdResponseDTO } from './dto/getCredentialById.dto';
 import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { VerifyCredentialDTO } from './dto/verify-credential.dto';
+import { StatusChangeDTO } from './dto/status-change.dto';
 
 // If-None-Match may carry several tags and weak (W/) prefixes.
 const etagMatches = (etag: string, header?: string | string[]) =>
@@ -121,6 +122,34 @@ export class CredentialsController {
   @Delete(':id')
   deleteCredential(@Param('id') id: string) {
     return this.credentialsService.deleteCredential(id);
+  }
+
+  @ApiTags('Status')
+  @Post(':id/revoke')
+  @ApiResponse({ description: 'Revokes the credential permanently and records who did it and why.' })
+  revokeCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
+    return this.credentialsService.revokeCredential(id, body);
+  }
+
+  @ApiTags('Status')
+  @Post(':id/suspend')
+  @ApiResponse({ description: 'Suspends an ISSUED credential (reversible) and records who did it and why.' })
+  suspendCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
+    return this.credentialsService.suspendCredential(id, body);
+  }
+
+  @ApiTags('Status')
+  @Post(':id/reinstate')
+  @ApiResponse({ description: 'Reinstates a SUSPENDED credential. A revoked credential is refused (409).' })
+  reinstateCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
+    return this.credentialsService.reinstateCredential(id, body);
+  }
+
+  @ApiTags('Status')
+  @Get(':id/status-history')
+  @ApiResponse({ description: 'Every status change of the credential, oldest first: action, who, why and when.' })
+  getStatusHistory(@Param('id') id: string) {
+    return this.credentialsService.getStatusHistory(id);
   }
 
   @Get(':id/verify')

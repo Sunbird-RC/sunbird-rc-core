@@ -205,7 +205,7 @@ export class CredentialFormatService {
     credentialStatus: any
   ): { status_list: { idx: number; uri: string } } | undefined {
     const entry = Array.isArray(credentialStatus)
-      ? credentialStatus[0]
+      ? credentialStatus.find((e) => (e?.statusPurpose ?? 'revocation') === 'revocation')
       : credentialStatus;
     if (!entry || typeof entry !== 'object') return undefined;
     const listId = entry.revocationListCredential ?? entry.statusListCredential;

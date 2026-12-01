@@ -2,6 +2,7 @@ import { StatusListSyncWorker } from './status-list-sync.worker';
 
 const makeStatusList = (over: any = {}) => ({
   applyPendingRevocations: jest.fn().mockResolvedValue(0),
+  applyPendingSuspensions: jest.fn().mockResolvedValue(0),
   alertOnStalePending: jest.fn().mockResolvedValue(false),
   reconcile: jest.fn().mockResolvedValue({ lists: 1, reapplied: 0, unexplainedBits: 0 }),
   ...over,
@@ -20,6 +21,12 @@ describe('StatusListSyncWorker', () => {
     await new StatusListSyncWorker(statusList as any).runOnce();
     expect(statusList.applyPendingRevocations).toHaveBeenCalledTimes(1);
     expect(statusList.alertOnStalePending).toHaveBeenCalledTimes(1);
+  });
+
+  it('runOnce also applies pending suspensions and reinstatements', async () => {
+    const statusList = makeStatusList({ applyPendingSuspensions: jest.fn().mockResolvedValue(3) });
+    await new StatusListSyncWorker(statusList as any).runOnce();
+    expect(statusList.applyPendingSuspensions).toHaveBeenCalledTimes(1);
   });
 
   it('a failing run does not throw and the next run still happens', async () => {

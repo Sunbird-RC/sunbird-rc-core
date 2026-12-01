@@ -1,4 +1,4 @@
-import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { CredentialsService } from './credentials.service';
 
 // Revoke and issue behaviour around the status list, with every dependency mocked.
@@ -18,8 +18,12 @@ const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) =>
         statusListCredential: 'list-1',
         statusListIndex: 7,
       }),
+      findUnique: jest.fn().mockResolvedValue({ status: 'ISSUED' }),
       create: jest.fn(),
     },
+    credentialStatusEvents: { create: jest.fn().mockResolvedValue({}) },
+    // the array form takes statements that were already started
+    $transaction: jest.fn((ops: any[]) => Promise.all(ops)),
   };
   const statusList = {
     applyPendingRevocations: jest.fn().mockResolvedValue(1),
@@ -55,6 +59,46 @@ describe('CredentialsService.deleteCredential', () => {
       data: { status: 'REVOKED', statusListSynced: false, updated_at: expect.any(Date) },
     });
     expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
+  });
+
+  it('writes who revoked and why to the status history', async () => {
+    const { service, prisma } = build();
+    await service.deleteCredential('c1', 'admin@issuer', 'issued by mistake');
+    expect(prisma.credentialStatusEvents.create).toHaveBeenCalledWith({
+      data: {
+        credentialId: 'c1',
+        action: 'REVOKE',
+        fromStatus: 'ISSUED',
+        toStatus: 'REVOKED',
+        actor: 'admin@issuer',
+        reason: 'issued by mistake',
+      },
+    });
+  });
+
+  it('revoking a SUSPENDED credential works and records where it came from', async () => {
+    const { service, prisma } = build();
+    prisma.verifiableCredentials.findUnique.mockResolvedValue({ status: 'SUSPENDED' });
+    await service.deleteCredential('c1');
+    expect(prisma.credentialStatusEvents.create.mock.calls[0][0].data).toMatchObject({
+      fromStatus: 'SUSPENDED',
+      toStatus: 'REVOKED',
+      actor: 'legacy-delete',
+    });
+  });
+
+  it('revoking an already revoked credential changes nothing and adds no history, but still retries the list', async () => {
+    const { service, prisma, statusList } = build();
+    prisma.verifiableCredentials.findUnique.mockResolvedValue({ status: 'REVOKED' });
+    await service.deleteCredential('c1');
+    expect(prisma.credentialStatusEvents.create).not.toHaveBeenCalled();
+    expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
+  });
+
+  it('an unknown credential is a 404, not a 500', async () => {
+    const { service, prisma } = build();
+    prisma.verifiableCredentials.findUnique.mockResolvedValue(null);
+    await expect(service.deleteCredential('nope')).rejects.toThrow(NotFoundException);
   });
 
   it('still succeeds when the list update fails: the DB revocation stands and stays pending for the worker', async () => {
@@ -136,11 +180,17 @@ describe('CredentialsService.issueCredential', () => {
       expect(signedInput.validUntil).toBe('2030-01-01T00:00:00Z');
       expect(signedInput.issuanceDate).toBeUndefined();
       expect(signedInput.expirationDate).toBeUndefined();
-      expect(signedInput.credentialStatus).toEqual({ type: 'BitstringStatusListEntry', statusListIndex: '3' });
-      // the DB keeps the internal list id and index, which revocation uses, and the start date
+      // a revocation entry and a suspension entry (the mock returns the same entry for both)
+      expect(signedInput.credentialStatus).toEqual([
+        { type: 'BitstringStatusListEntry', statusListIndex: '3' },
+        { type: 'BitstringStatusListEntry', statusListIndex: '3' },
+      ]);
+      // the DB keeps the internal list ids and indexes, which revocation and suspension use, and the start date
       expect(b.prisma.verifiableCredentials.create.mock.calls[0][0].data).toMatchObject({
         statusListCredential: 'list-1',
         statusListIndex: 3,
+        suspensionListCredential: 'list-1',
+        suspensionListIndex: 3,
         issuanceDate: '2026-01-01T00:00:00Z',
         expirationDate: '2030-01-01T00:00:00Z',
       });
@@ -199,6 +249,67 @@ describe('CredentialsService.issueCredential', () => {
       await b.service.issueCredential(req);
       expect(b.statusList.allocateIndex).not.toHaveBeenCalled();
       expect(b.formatService.signInFormat.mock.calls[0][0]['@context']).toEqual([V1]);
+    });
+
+    describe('suspension entry', () => {
+      afterEach(() => delete process.env.STATUS_SUSPENSION_ENABLED);
+      const setup = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) => {
+        const b = build(env);
+        b.statusList.allocateIndex
+          .mockResolvedValueOnce({ statusListCredential: 'rev-list', index: 11 })
+          .mockResolvedValueOnce({ statusListCredential: 'sus-list', index: 22 });
+        b.statusList.buildCredentialStatus.mockImplementation((list: string, index: number, purpose = 'revocation') => ({
+          statusPurpose: purpose,
+          list,
+          index,
+        }));
+        b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+        b.prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+        return b;
+      };
+
+      it('takes a second position from the issuer\'s SUSPENSION list and embeds both entries, revocation first', async () => {
+        const b = setup();
+        await b.service.issueCredential(request());
+        expect(b.statusList.allocateIndex.mock.calls).toEqual([['did:i'], ['did:i', 'suspension']]);
+        expect(b.formatService.signInFormat.mock.calls[0][0].credentialStatus).toEqual([
+          { statusPurpose: 'revocation', list: 'rev-list', index: 11 },
+          { statusPurpose: 'suspension', list: 'sus-list', index: 22 },
+        ]);
+        expect(b.prisma.verifiableCredentials.create.mock.calls[0][0].data).toMatchObject({
+          statusListCredential: 'rev-list',
+          statusListIndex: 11,
+          suspensionListCredential: 'sus-list',
+          suspensionListIndex: 22,
+        });
+      });
+
+      it('the signer is told the REVOCATION position (the IETF claim carries revocation only)', async () => {
+        const b = setup();
+        const req = request();
+        req.format = 'vc+sd-jwt';
+        await b.service.issueCredential(req);
+        expect(b.formatService.signInFormat.mock.calls[0][3].statusList).toEqual({ listId: 'rev-list', index: 11 });
+      });
+
+      it('STATUS_SUSPENSION_ENABLED=false: one position, a single entry, nothing suspension related stored', async () => {
+        const b = setup({ STATUS_LIST_ENABLED: 'true', STATUS_SUSPENSION_ENABLED: 'false' });
+        await b.service.issueCredential(request());
+        expect(b.statusList.allocateIndex).toHaveBeenCalledTimes(1);
+        const status = b.formatService.signInFormat.mock.calls[0][0].credentialStatus;
+        expect(Array.isArray(status)).toBe(false);
+        expect(b.prisma.verifiableCredentials.create.mock.calls[0][0].data.suspensionListIndex).toBeUndefined();
+      });
+
+      it('refuses to issue (and signs nothing) when the suspension position cannot be allocated', async () => {
+        const b = setup();
+        b.statusList.allocateIndex.mockReset();
+        b.statusList.allocateIndex
+          .mockResolvedValueOnce({ statusListCredential: 'rev-list', index: 11 })
+          .mockRejectedValueOnce(new Error('db down'));
+        await expect(b.service.issueCredential(request())).rejects.toThrow(InternalServerErrorException);
+        expect(b.formatService.signInFormat).not.toHaveBeenCalled();
+      });
     });
   });
 });

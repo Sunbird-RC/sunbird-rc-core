@@ -160,7 +160,7 @@ maybe('StatusListService against a real database', () => {
       expect(fresh.subject).toMatchObject({ type: 'BitstringStatusList', statusPurpose: 'revocation' });
       expect(fresh.subject.encodedList.startsWith('uH4sI')).toBe(true);
       expect(fresh.signed['@context']).toEqual(['https://www.w3.org/ns/credentials/v2']);
-      const info = await prisma.revocationLists.findUnique({ where: { issuer: who } });
+      const info = await prisma.revocationLists.findUnique({ where: { issuer_purpose: { issuer: who, purpose: 'revocation' } } });
       expect(info).toMatchObject({ latestListFormat: 'BitstringStatusList', latestListLength: 131072 });
       expect(info.allRevocationLists).toContain(legacyId); // old list still known
     }, 60000);
@@ -190,7 +190,7 @@ maybe('StatusListService against a real database', () => {
       delete process.env.STATUS_SYNC_ALERT_AFTER_MS;
     });
     const counter = async (who: string) =>
-      (await prisma.revocationLists.findUnique({ where: { issuer: who } })).lastCredentialIdx;
+      (await prisma.revocationLists.findUnique({ where: { issuer_purpose: { issuer: who, purpose: 'revocation' } } })).lastCredentialIdx;
 
     it('a failed allocation rolls the counter back: no slot is used up without a position claimed', async () => {
       process.env.STATUS_LIST_LENGTH = '64';
@@ -251,10 +251,10 @@ maybe('StatusListService against a real database', () => {
       const tokenAfter = await service.getStatusListToken(listId);
       expect(tokenAfter.etag).not.toBe(tokenBefore.etag);
       const payload = JSON.parse(Buffer.from(tokenAfter.token.split('.')[1], 'base64url').toString());
-      expect(payload.status_list.bits).toBe(1);
-      // the token's bit order is the IETF one: index counted from the least significant bit
+      expect(payload.status_list.bits).toBe(2);
+      // 2 bits per entry, index counted from the least significant bit; 1 = revoked
       const bytes = require('zlib').inflateSync(Buffer.from(payload.status_list.lst, 'base64url'));
-      expect((bytes[index >> 3] >> (index & 7)) & 1).toBe(1);
+      expect((bytes[(index * 2) >> 3] >> ((index * 2) & 7)) & 3).toBe(1);
     }, 60000);
 
     it('new lists carry a ttl and are signed with it', async () => {

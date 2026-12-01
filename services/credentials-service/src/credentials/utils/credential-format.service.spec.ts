@@ -516,6 +516,16 @@ describe('CredentialFormatService — SD-JWT VC status.status_list (IETF Token S
     expect(payloadOf().status.status_list.uri).toBe('https://issuer.example/credentials/status-list/did:rcw:list-7/token');
   });
 
+  it('with no explicit position, the fallback reads the REVOCATION entry even when a suspension entry comes first', async () => {
+    const entries = [
+      { statusPurpose: 'suspension', statusListCredential: 'https://x.example/l/did%3Arcw%3Asus', statusListIndex: '4' },
+      { statusPurpose: 'revocation', statusListCredential: 'https://x.example/l/did%3Arcw%3Arev', statusListIndex: '9' },
+    ];
+    await sign(credential({ credentialStatus: entries }));
+    expect(payloadOf().status.status_list.idx).toBe(9);
+    expect(payloadOf().credentialStatus).toEqual(entries); // both stay in the plaintext W3C claim
+  });
+
   it('a subject claim called "status" is refused when a status reference is being added (it would replace it)', async () => {
     const cred = credential({ credentialSubject: { id: 'did:key:holder', status: 'enrolled' } });
     await expect(sign(cred, { statusList: { listId: 'did:rcw:list-7', index: 2 } })).rejects.toThrow(

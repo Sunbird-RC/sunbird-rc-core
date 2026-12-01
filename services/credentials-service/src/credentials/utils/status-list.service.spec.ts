@@ -39,7 +39,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     expect(index).toBeLessThan(131072);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(slot).toHaveBeenCalledWith({
-      where: { issuer, latestRevocationListId: 'list-1', lastCredentialIdx: { lt: 65536 } }, // 50% of 131072
+      where: { issuer, purpose: 'revocation', latestRevocationListId: 'list-1', lastCredentialIdx: { lt: 65536 } }, // 50% of 131072
       data: { lastCredentialIdx: { increment: 1 } },
     });
     expect(claim).toHaveBeenCalledWith({ data: [{ listId: 'list-1', idx: index }], skipDuplicates: true });
@@ -80,7 +80,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     const slot = jest.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
     const { service, rotate } = make([info({ lastCredentialIdx: 65536 }), info({ latestRevocationListId: 'list-2' })], undefined, slot);
     const result = await service.allocateIndex(issuer);
-    expect(rotate).toHaveBeenCalledWith(issuer, 'list-1');
+    expect(rotate).toHaveBeenCalledWith(issuer, 'revocation', 'list-1');
     expect(result.statusListCredential).toBe('list-2');
   });
 
@@ -90,7 +90,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
       info({ latestRevocationListId: 'new-list' }),
     ]);
     const result = await service.allocateIndex(issuer);
-    expect(rotate).toHaveBeenCalledWith(issuer, 'list-1');
+    expect(rotate).toHaveBeenCalledWith(issuer, 'revocation', 'list-1');
     expect(result.statusListCredential).toBe('new-list');
     expect(slot).toHaveBeenCalledTimes(1); // only for the new list
   });
@@ -98,7 +98,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
   it('creates the first list for an issuer that has none', async () => {
     const { service, rotate } = make([null, info()]);
     await service.allocateIndex(issuer);
-    expect(rotate).toHaveBeenCalledWith(issuer, undefined);
+    expect(rotate).toHaveBeenCalledWith(issuer, 'revocation', undefined);
   });
 
   it('respects the length stored with the list (not the current env default)', async () => {
@@ -121,13 +121,13 @@ describe('StatusListService — rotateList', () => {
 
   it('creates a list when the observed one is still current', async () => {
     const { service, create } = make([{ latestRevocationListId: 'list-1' }]);
-    await (service as any).rotateList('i', 'list-1');
+    await (service as any).rotateList('i', 'revocation', 'list-1');
     expect(create).toHaveBeenCalledTimes(1);
   });
 
   it('does not create another when someone already rotated', async () => {
     const { service, create } = make([{ latestRevocationListId: 'list-2' }]);
-    await (service as any).rotateList('i', 'list-1');
+    await (service as any).rotateList('i', 'revocation', 'list-1');
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -135,7 +135,7 @@ describe('StatusListService — rotateList', () => {
     const { service, create } = make([null]);
     let release: () => void;
     create.mockImplementation(() => new Promise<void>((r) => (release = r)));
-    const calls = Promise.all([1, 2, 3, 4, 5].map(() => (service as any).rotateList('i', undefined)));
+    const calls = Promise.all([1, 2, 3, 4, 5].map(() => (service as any).rotateList('i', 'revocation', undefined)));
     await new Promise((r) => setImmediate(r));
     release();
     await calls;
@@ -145,13 +145,13 @@ describe('StatusListService — rotateList', () => {
   it('losing the first-ever creation race is fine (winner exists)', async () => {
     const { service, create } = make([null, { latestRevocationListId: 'winner' }]);
     create.mockRejectedValue(new Error('unique violation'));
-    await expect((service as any).rotateList('i', undefined)).resolves.toBeUndefined();
+    await expect((service as any).rotateList('i', 'revocation', undefined)).resolves.toBeUndefined();
   });
 
   it('a real failure to create the first list is surfaced', async () => {
     const { service, create } = make([null, null]);
     create.mockRejectedValue(new Error('db down'));
-    await expect((service as any).rotateList('i', undefined)).rejects.toThrow('db down');
+    await expect((service as any).rotateList('i', 'revocation', undefined)).rejects.toThrow('db down');
   });
 });
 
@@ -434,11 +434,11 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
   const issuer = 'did:rcw:issuer-1';
   const listId = 'did:rcw:list-1';
 
-  // IETF reading of a status list: bit `idx` is byte `idx >> 3`, bit
-  // `idx & 7`, LSB-first, of the DEFLATE-inflated `lst`.
+  // IETF reading of a 2-bit status list: entry `idx` is the 2 bits at bit
+  // `idx * 2`, LSB-first, of the DEFLATE-inflated `lst` (0 valid, 1 invalid, 2 suspended).
   const ietfBitAt = (lst: string, idx: number): number => {
     const bytes = inflateSync(Buffer.from(lst, 'base64url'));
-    return (bytes[idx >> 3] >> (idx & 7)) & 1;
+    return (bytes[(idx * 2) >> 3] >> ((idx * 2) & 7)) & 3;
   };
   const payloadOf = (token: string) =>
     JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
@@ -475,6 +475,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
         }),
       },
       verifiableCredentials: {
+        findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn(async ({ where }: any) =>
           where.id === listId ? row : null
         ),
@@ -535,7 +536,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
     // Fetch again — the list changed, so the token is rebuilt and bit idx is set.
     const after = await service.getStatusListToken(listId);
     const payload = payloadOf(after.token);
-    expect(payload.status_list.bits).toBe(1);
+    expect(payload.status_list.bits).toBe(2);
     expect(ietfBitAt(payload.status_list.lst, idx)).toBe(1);
     expect(ietfBitAt(payload.status_list.lst, (idx + 1) % 16)).toBe(0);
     expect(ietfBitAt(payload.status_list.lst, (idx + 15) % 16)).toBe(0);
@@ -668,10 +669,10 @@ describe('StatusListService — published list and IETF token', () => {
   const row = { id: 'did:rcw:list-1', issuer: 'did:rcw:issuer', subject: { encodedList: 'ENC1' }, signed: { id: 'did:rcw:list-1' } };
   const make = (listRow: any = row) => {
     const signJwt = jest.fn().mockResolvedValue('header.payload.sig');
-    const decoded = { encodeStatusList: jest.fn().mockReturnValue('LST') };
+    const decoded = { encodeStatusList2Bit: jest.fn().mockReturnValue('LST') };
     const findUnique = jest.fn().mockResolvedValue(listRow);
     const service = new StatusListService(
-      { verifiableCredentials: { findUnique } } as any,
+      { verifiableCredentials: { findUnique, findMany: jest.fn().mockResolvedValue([]) } } as any,
       { decodeList: jest.fn().mockResolvedValue(decoded) } as any,
       { signJwt } as any
     );
@@ -705,7 +706,7 @@ describe('StatusListService — published list and IETF token', () => {
       iss: 'did:rcw:issuer',
       sub: 'https://issuer.example/credentials/status-list/did:rcw:list-1/token', // = the uri in the credential
       ttl: 120, // seconds
-      status_list: { bits: 1, lst: 'LST' },
+      status_list: { bits: 2, lst: 'LST' },
     });
     expect(payload.iat).toBeGreaterThanOrEqual(before);
     expect(payload.exp).toBe(payload.iat + 24 * 60 * 60);
@@ -739,7 +740,8 @@ describe('StatusListService — pending revocations and the stale alert', () => 
   const make = (count: number, oldestUpdated: Date | null) => {
     const prisma = {
       verifiableCredentials: {
-        count: jest.fn().mockResolvedValue(count),
+        // the first call counts revocations, the second suspension changes
+        count: jest.fn().mockResolvedValueOnce(count).mockResolvedValue(0),
         findFirst: jest.fn().mockResolvedValue(oldestUpdated ? { updated_at: oldestUpdated } : null),
       },
     };
@@ -762,7 +764,7 @@ describe('StatusListService — pending revocations and the stale alert', () => 
   it('raises an alert when the oldest has waited longer than the limit', async () => {
     const { service, error } = make(2, new Date(Date.now() - 20 * 60 * 1000));
     expect(await service.alertOnStalePending()).toBe(true);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('STATUS_SYNC_ALERT 2 revocation(s)'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('STATUS_SYNC_ALERT 2 status change(s)'));
   });
 
   it('stays quiet for a recent one, and when nothing is waiting', async () => {
@@ -814,7 +816,7 @@ describe('StatusListService — full reconciliation, both directions', () => {
     const { service, update, error } = make([1, 7], [{ id: 'c1', statusListIndex: 1 }]);
     const result = await service.reconcile();
     expect(result.unexplainedBits).toBe(1); // bit 7
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('STATUS_RECONCILE_ALERT list L: 1 bit(s) set with no revoked credential'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('STATUS_RECONCILE_ALERT list L: 1 bit(s) set with no matching credential'));
     expect(update).not.toHaveBeenCalled(); // no write at all, so no clearing
   });
 
