@@ -114,10 +114,10 @@ describe('JwtSignerService', () => {
 
       expect(result).toEqual({ kid: `${signerDID}#jwt-key-1` });
       const updatedDoc = JSON.parse(prisma.identity.update.mock.calls[0][0].data.didDoc);
-      expect(updatedDoc.verificationMethod).toHaveLength(1);
-      expect(updatedDoc.verificationMethod[0]).toMatchObject({ id: result.kid, type: 'JsonWebKey2020', controller: signerDID });
-      expect(updatedDoc.verificationMethod[0].publicKeyJwk).toMatchObject({ kty: 'EC', crv: 'P-256', alg: 'ES256', kid: result.kid });
-      expect(updatedDoc.verificationMethod[0].publicKeyJwk.d).toBeUndefined();
+      expect(updatedDoc.verificationMethod).toHaveLength(2);
+      expect(updatedDoc.verificationMethod[1]).toMatchObject({ id: result.kid, type: 'JsonWebKey2020', controller: signerDID });
+      expect(updatedDoc.verificationMethod[1].publicKeyJwk).toMatchObject({ kty: 'EC', crv: 'P-256', alg: 'ES256', kid: result.kid });
+      expect(updatedDoc.verificationMethod[1].publicKeyJwk.d).toBeUndefined();
       expect(updatedDoc.assertionMethod).toContain(result.kid);
       expect(updatedDoc.authentication).toContain(result.kid);
       expect(await t.registry.findById(result.kid)).toMatchObject({ algorithm: 'P-256', status: 'ACTIVE' });
