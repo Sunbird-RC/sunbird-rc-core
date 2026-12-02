@@ -19,7 +19,8 @@ services:
     image: postgres:14
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # No password: the database is only reachable on the throwaway compose network
+      POSTGRES_HOST_AUTH_METHOD: trust
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U postgres" ]
       interval: 5s
@@ -44,7 +45,7 @@ services:
       db: { condition: service_healthy }
       vault: { condition: service_healthy }
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/identity
+      DATABASE_URL: postgres://postgres@db:5432/identity
       VAULT_TOKEN: conformance-root-token
       VAULT_BASE_URL: http://vault:8200/v1
       VAULT_ROOT_PATH: http://vault:8200/v1/kv
@@ -64,7 +65,7 @@ services:
     depends_on:
       identity: { condition: service_healthy }
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/credential_schema
+      DATABASE_URL: postgres://postgres@db:5432/credential_schema
       IDENTITY_BASE_URL: http://identity:3332
       ENABLE_AUTH: "false"
     ports: [ "13333:3333" ]
@@ -80,7 +81,7 @@ services:
       identity: { condition: service_healthy }
       credential-schema: { condition: service_healthy }
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/credential
+      DATABASE_URL: postgres://postgres@db:5432/credential
       IDENTITY_BASE_URL: http://identity:3332
       SCHEMA_BASE_URL: http://credential-schema:3333
       CREDENTIAL_SERVICE_BASE_URL: http://credential:3000
