@@ -1,0 +1,49 @@
+# OpenID Foundation conformance suite, OID4VCI 1.0 issuer metadata test, against
+# the V2 services built from this commit (scripts/conformance/run-oid4vci.sh).
+#
+# Report-only for now (continue-on-error): the flow tests need features RC doesn't
+# have yet, see docs/conformance/EXCEPTIONS.md. Known failures and warnings are
+# listed in scripts/conformance/oid4vci-expected-failures.json, so the job fails only
+# on a new failure or warning, or when a listed one stops happening.
+
+name: OIDF conformance
+
+on:
+  pull_request:
+    branches: [ main, 'v*', 'release-*' ]
+    paths:
+      - 'services/oid4vc-service/**'
+      - 'services/credential-schema/**'
+      - 'services/identity-service/**'
+      - 'services/credentials-service/**'
+      - 'scripts/conformance/**'
+      - '.github/workflows/conformance.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  oid4vci-issuer-metadata:
+    name: OID4VCI issuer metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the conformance test
+        env:
+          RESULTS_DIR: ${{ runner.temp }}/oidf-results
+        run: scripts/conformance/run-oid4vci.sh
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oidf-oid4vci-results
+          path: ${{ runner.temp }}/oidf-results
+          if-no-files-found: ignore
