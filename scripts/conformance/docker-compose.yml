@@ -10,7 +10,8 @@
 #   Keep SUITE_COMMIT in run-oid4vci.sh on the same release.
 #
 # Everything shares one network, so the suite reaches RC as http://oid4vc-service:3400.
-# Host ports are unusual on purpose, so this can run next to a local dev stack.
+# Host ports are unusual on purpose, so this can run next to a local dev stack, and are
+# bound to 127.0.0.1 only: the RC services run with auth off.
 
 name: rc-conformance
 
@@ -53,7 +54,7 @@ services:
       VAULT_PROXY: "false"
       SIGNING_ALGORITHM: Ed25519Signature2020
       ENABLE_AUTH: "false"
-    ports: [ "13332:3332" ]
+    ports: [ "127.0.0.1:13332:3332" ]
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:3332/health || exit 1" ]
       interval: 5s
@@ -68,7 +69,7 @@ services:
       DATABASE_URL: postgres://postgres@db:5432/credential_schema
       IDENTITY_BASE_URL: http://identity:3332
       ENABLE_AUTH: "false"
-    ports: [ "13333:3333" ]
+    ports: [ "127.0.0.1:13333:3333" ]
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:3333/health || exit 1" ]
       interval: 5s
@@ -108,7 +109,7 @@ services:
       SESSION_STORE: memory
       OID4VP_SIGN_REQUEST: "false"
       ENABLE_AUTH: "false"
-    ports: [ "13400:3400" ]
+    ports: [ "127.0.0.1:13400:3400" ]
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:3400/health || exit 1" ]
       interval: 5s
@@ -139,7 +140,7 @@ services:
   oidf-nginx:
     image: registry.gitlab.com/openid/conformance-suite/nginx:release-v5.3.5@sha256:fd5ae05bf2a8f246f600b16a198dd670051bbad44f0b59d903da6e294e02707d
     depends_on: [ oidf-server ]
-    ports: [ "8443:8443", "8444:8444" ]
+    ports: [ "127.0.0.1:8443:8443", "127.0.0.1:8444:8444" ]
     networks:
       default:
         aliases:
