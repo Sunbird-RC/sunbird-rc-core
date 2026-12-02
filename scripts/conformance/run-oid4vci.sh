@@ -62,15 +62,15 @@ log() { echo "==> $*"; }
 # shellcheck disable=SC2329  # called by the trap below
 on_exit() {
   status=$?
-  if [ "$status" -ne 0 ]; then
-    if [ "$TEST_RAN" = "true" ]; then
+  if [[ "$status" -ne 0 ]]; then
+    if [[ "$TEST_RAN" = "true" ]]; then
       log "Test failed (exit $status). Last container logs:"
     else
       log "Setup failed (exit $status). Last container logs:"
     fi
     compose logs --tail 80 || true
   fi
-  if [ "$KEEP_STACK" != "true" ]; then
+  if [[ "$KEEP_STACK" != "true" ]]; then
     # --rmi local also deletes the four RC images built for this run (~several GB),
     # so repeated local runs don't fill the disk. The pulled suite images are kept.
     log "Removing the test stack and its built images"
@@ -95,7 +95,7 @@ for cid, c in configs.items():
 ' "$@"
 }
 
-if [ -z "$ISSUER_URL" ]; then
+if [[ -z "$ISSUER_URL" ]]; then
   log "Building and starting RC from this checkout"
   # identity-service first: the kv engine must exist before anything creates a DID
   # (oid4vc-service generates its own issuer DID when it starts)
@@ -155,7 +155,7 @@ EOF
   status_code="$(curl -sS -o "$WORK_DIR/schema-response.json" -w '%{http_code}' \
     -X POST http://localhost:13333/credential-schema \
     -H 'Content-Type: application/json' --data @"$WORK_DIR/schema.json")"
-  if [ "${status_code:0:1}" != "2" ]; then
+  if [[ "${status_code:0:1}" != "2" ]]; then
     echo "Creating the schema failed (HTTP $status_code):" >&2
     cat "$WORK_DIR/schema-response.json" >&2
     exit 1
@@ -171,7 +171,7 @@ else
     | pick_sd_jwt_config)}"
 fi
 
-if [ -z "$config_id" ]; then
+if [[ -z "$config_id" ]]; then
   echo "No SD-JWT credential configuration found in the issuer metadata" >&2
   exit 1
 fi
@@ -186,7 +186,7 @@ env -u DOCKER_DEFAULT_PLATFORM docker compose -f "$COMPOSE_FILE" up -d oidf-mong
 for _ in $(seq 1 60); do
   curl -fsk -o /dev/null "${SUITE_URL}api/runner/available" && break
   # Stop waiting if the suite server has already exited (e.g. its database didn't start)
-  if [ -z "$(compose ps -q --status running oidf-server)" ]; then
+  if [[ -z "$(compose ps -q --status running oidf-server)" ]]; then
     echo "The conformance suite server exited before it was ready" >&2
     exit 1
   fi
@@ -216,7 +216,7 @@ print(json.dumps({
 EOF
 
 expected_args=()
-if [ -z "$ISSUER_URL" ] && [ -f "$EXPECTED_FAILURES" ]; then
+if [[ -z "$ISSUER_URL" ]] && [[ -f "$EXPECTED_FAILURES" ]]; then
   expected_args=(--expected-failures-file "$EXPECTED_FAILURES")
 fi
 
@@ -234,7 +234,7 @@ result=$?
 set -e
 TEST_RAN=true
 
-if [ -n "$(ls -A "$RESULTS_DIR")" ]; then
+if [[ -n "$(ls -A "$RESULTS_DIR")" ]]; then
   log "Results exported to $RESULTS_DIR"
 fi
 exit "$result"
