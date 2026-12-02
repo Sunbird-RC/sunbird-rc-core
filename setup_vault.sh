@@ -64,6 +64,12 @@ if [[ $vault_status == *"Initialized     true"* ]]; then
 else
   sed -i "s/VAULT_TOKEN=.*/VAULT_TOKEN=$root_token/" ".env"
   docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable transit
+  # KEY_PROVIDER=vault-kv keeps signing keys in the KV v2 engine instead of Transit.
+  key_provider="${KEY_PROVIDER:-$(sed -n 's/^KEY_PROVIDER=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
+  if [[ "$key_provider" == "vault-kv" ]]; then
+    kv_mount="${VAULT_KV_MOUNT:-$(sed -n 's/^VAULT_KV_MOUNT=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
+    docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable -path="${kv_mount:-kv}" kv-v2
+  fi
 fi
 
 echo -e "\nNOTE: KEYS ARE STORED IN keys.txt"

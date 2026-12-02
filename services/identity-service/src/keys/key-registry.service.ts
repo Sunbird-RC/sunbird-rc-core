@@ -1,14 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { SigningKey } from '@prisma/client';
 import { v4 as uuid } from 'uuid';
 import { PrismaService } from '../utils/prisma.service';
-import { KeyAlgorithm } from './key-provider';
+import { KEY_PROVIDER, KeyAlgorithm, KeyProvider } from './key-provider';
 
 export type SigningKeyRecord = SigningKey;
 
 @Injectable()
 export class KeyRegistryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(KEY_PROVIDER) private readonly provider?: KeyProvider,
+  ) {}
 
   static buildKeyRef(authority?: string | null): string {
     const scope = (authority || 'default')
@@ -23,15 +26,36 @@ export class KeyRegistryService {
     return this.prisma.signingKey.create({ data: { ...rec, authority: rec.authority ?? null } });
   }
 
-  findById(id: string) {
-    return this.prisma.signingKey.findUnique({ where: { id } });
+  async findById(id: string) {
+    const find = () => this.prisma.signingKey.findUnique({ where: { id } });
+    return (await find()) ?? ((await this.adoptLegacyKeys(id.split('#')[0])) ? find() : null);
   }
 
-  findActive(did: string, algorithm: KeyAlgorithm) {
-    return this.prisma.signingKey.findFirst({
+  async findActive(did: string, algorithm: KeyAlgorithm) {
+    const find = () => this.prisma.signingKey.findFirst({
       where: { did, algorithm, status: 'ACTIVE' },
       orderBy: { createdAt: 'desc' },
     });
+    return (await find()) ?? ((await this.adoptLegacyKeys(did)) ? find() : null);
+  }
+
+  // Registers keys the provider already holds for a DID (KEY_PROVIDER=vault-kv: keys stored by v2.1), so they
+  // sign through the registry, audit and authority checks like any other key. Returns true if any were added.
+  private async adoptLegacyKeys(did: string): Promise<boolean> {
+    if (!this.provider?.legacyKeys || !did) return false;
+    const known = new Set((await this.prisma.signingKey.findMany({ where: { did } })).map((k) => k.id));
+    let added = false;
+    for (const key of await this.provider.legacyKeys(did)) {
+      if (known.has(key.id)) continue;
+      try {
+        await this.register({ id: key.id, did, provider: this.provider.name, keyRef: key.keyRef, algorithm: key.algorithm });
+        added = true;
+      } catch {
+        added = true; // registered concurrently by another request
+      }
+      Logger.log(`Registered existing key ${key.id} (${key.algorithm}) held by '${this.provider.name}'`, 'KeyRegistry');
+    }
+    return added;
   }
 
   listActive(algorithm: KeyAlgorithm) {

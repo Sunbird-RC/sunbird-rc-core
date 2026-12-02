@@ -8,7 +8,10 @@ identity-service signs credentials with issuer keys kept in a key management sys
 |---|---|---|
 | HashiCorp Vault Transit | `vault-transit` (default) | Ed25519, P-256 |
 | Azure Key Vault (Standard, Premium) or Managed HSM | `azure-keyvault` | P-256 only |
+| HashiCorp Vault KV: keys used inside identity-service, as in v2.1 | `vault-kv` | Ed25519, P-256 |
 | Your own (AWS KMS, GCP KMS, …) | `custom` | Your choice |
+
+Upgrading from v2.1: `vault-kv` signs with the keys v2.1 stored, with no key migration. Every other provider needs the v2.1 keys migrated first.
 
 ## 2. Vault Transit (default)
 
@@ -63,11 +66,25 @@ az keyvault role assignment create --hsm-name <name> --role "Managed HSM Crypto 
 
 On Azure, JSON-LD credentials are signed with the ECDSA cryptosuite (`ecdsa-rdfc-2019`, P-256); JWT, SD-JWT and mdoc work as on Vault.
 
-## 4. Custom provider
+## 4. Vault KV
+
+```bash
+KEY_PROVIDER=vault-kv
+VAULT_BASE_URL=http://vault:8200/v1
+VAULT_TOKEN=<token>                     # read and write on the KV path
+VAULT_KV_MOUNT=kv                       # optional
+VAULT_KV_PATH=rcw/identity/private_keys # optional; the v2.1 location
+```
+
+Private keys are read from KV and used inside identity-service, so this provider does not keep keys inside a signing boundary; identity-service logs a warning at startup. Existing v2.1 DIDs sign with their keys as they are; new DIDs get keys stored in KV. Audit and authority checks apply as with other providers. RSA keys cannot sign.
+
+**Docker Compose:** with `KEY_PROVIDER=vault-kv` in `.env`, `setup_vault.sh` and `enable-v2.sh` enable the KV engine.
+
+## 5. Custom provider
 
 Set `KEY_PROVIDER=custom` and `KEY_PROVIDER_MODULE=/absolute/path/provider.js`. The module exports `createProvider(env)` returning the interface in `services/identity-service/src/keys/key-provider.ts`. Test it with `services/identity-service/src/keys/testing/key-provider.contract.ts`.
 
-## 5. Check it works
+## 6. Check it works
 
 1. Start identity-service. Log shows `Signing keys held by KEY_PROVIDER '<provider>'`.
 2. `POST /did/generate` returns a DID document with `#key-0`.
@@ -78,5 +95,5 @@ Set `KEY_PROVIDER=custom` and `KEY_PROVIDER_MODULE=/absolute/path/provider.js`. 
 | `... is required` | Set the named variable |
 | `does not support: Ed25519` | Azure: `REQUIRED_KEY_ALGORITHMS=P-256` |
 | `Default key type ... is not supported` | Azure: `SIGNING_ALGORITHM=JsonWebSignature2020` |
-| `403` when creating a DID | Vault: token invalid or Transit not enabled. Azure: role not assigned |
+| `403` when creating a DID | Vault: token invalid, or Transit (KV for `vault-kv`) not enabled. Azure: role not assigned |
 | Fails after Vault restart | Unseal Vault |

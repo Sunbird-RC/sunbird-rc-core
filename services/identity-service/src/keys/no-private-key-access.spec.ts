@@ -2,9 +2,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 // Private keys must never be loaded into, stored by, or read by identity-service.
-// Only the test-only in-memory provider (src/keys/testing) is exempt.
+// Exempt: the test-only in-memory provider (src/keys/testing) and the opt-in KEY_PROVIDER=vault-kv provider,
+// which by design signs with keys stored in Vault KV, as v2.1 did.
 const ROOT = path.resolve(__dirname, '..');
-const ALLOWED = [path.join('keys', 'testing')];
+const ALLOWED = [path.join('keys', 'testing'), path.join('keys', 'providers', 'vault-kv.provider.ts')];
 const FORBIDDEN = /readPvtKey|writePvtKey|mergePvtKey|privateKeyMultibase|privateKeyBase58|privateKeyPem|privateKeyJwk|extractable:\s*true/;
 
 function walk(dir: string): string[] {

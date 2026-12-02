@@ -18,6 +18,13 @@ import { SigningService } from './signing.service';
         await assertCapabilities(provider, requiredAlgorithms());
         await assertDefaultKeyType(provider);
         Logger.log(`Signing keys held by KEY_PROVIDER '${provider.name}'`, 'KeysModule');
+        if (provider.name === 'vault-kv') {
+          Logger.warn(
+            "KEY_PROVIDER 'vault-kv' loads private keys into identity-service (as v2.1 did); it does not keep keys inside a " +
+            "signing boundary. Use 'vault-transit' or 'azure-keyvault' for that.",
+            'KeysModule',
+          );
+        }
         return provider;
       },
     },

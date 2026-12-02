@@ -148,8 +148,8 @@ fi
 
 # ── 6. Enable the Transit secrets engine (first run only) ──────────────────────
 # identity-service creates and uses signing keys inside Vault Transit; keys never leave Vault.
-# Installations upgraded from v2.1.x keep their existing kv/ data (legacy keys) until the key
-# migration has been run; this script neither creates nor deletes kv/.
+# Installations upgraded from v2.1.x keep their existing kv/ data (legacy keys); this script never deletes it.
+# With KEY_PROVIDER=vault-kv, keys are kept in KV instead, and the KV engine is enabled below.
 CURRENT_TOKEN=$(grep "^VAULT_TOKEN=" "$ENV_FILE" | cut -d= -f2- | tr -dc '[:print:]')
 [[ -z "$CURRENT_TOKEN" ]] && error "VAULT_TOKEN is empty in $ENV_FILE. Cannot continue."
 
@@ -159,6 +159,18 @@ if echo "$SECRETS" | grep -q "^transit/"; then
 else
     info "Enabling transit secrets engine at path 'transit'..."
     $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable transit
+fi
+
+KEY_PROVIDER_SETTING="${KEY_PROVIDER:-$(grep "^KEY_PROVIDER=" "$ENV_FILE" | cut -d= -f2- | cut -d'#' -f1 | tr -d '[:space:]')}"
+if [[ "$KEY_PROVIDER_SETTING" == "vault-kv" ]]; then
+    KV_MOUNT="${VAULT_KV_MOUNT:-$(grep "^VAULT_KV_MOUNT=" "$ENV_FILE" | cut -d= -f2- | cut -d'#' -f1 | tr -d '[:space:]')}"
+    KV_MOUNT="${KV_MOUNT:-kv}"
+    if echo "$SECRETS" | grep -q "^${KV_MOUNT}/"; then
+        info "KV secrets engine already enabled at ${KV_MOUNT}/."
+    else
+        info "KEY_PROVIDER=vault-kv: enabling KV v2 secrets engine at path '${KV_MOUNT}'..."
+        $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable -path="$KV_MOUNT" kv-v2
+    fi
 fi
 
 # ── 7. Create dedicated databases for V2 Node.js services ─────────────────────

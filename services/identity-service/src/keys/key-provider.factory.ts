@@ -3,10 +3,11 @@ import { KeyClient } from '@azure/keyvault-keys';
 import * as path from 'path';
 import { KEY_ALGORITHMS, KeyAlgorithm, KeyProvider } from './key-provider';
 import { AzureKeyVaultProvider } from './providers/azure-keyvault.provider';
+import { VaultKvProvider, VaultKvStore } from './providers/vault-kv.provider';
 import { VaultTransitProvider } from './providers/vault-transit.provider';
 import { algorithmForVmType, defaultVmType, isSupportedVmType } from './verification-method';
 
-const SUPPORTED = ['vault-transit', 'azure-keyvault', 'custom'];
+const SUPPORTED = ['vault-transit', 'azure-keyvault', 'vault-kv', 'custom'];
 const REQUIRED_METHODS = ['capabilities', 'createKey', 'getPublicKey', 'sign'];
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -40,6 +41,14 @@ export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): P
         hsm: settings.hsm,
       });
     }
+    case 'vault-kv':
+      return new VaultKvProvider(new VaultKvStore({
+        baseUrl: required(env, 'VAULT_BASE_URL'),
+        token: required(env, 'VAULT_TOKEN'),
+        mount: env.VAULT_KV_MOUNT || 'kv',
+        path: env.VAULT_KV_PATH || 'rcw/identity/private_keys',
+        timeoutMs: Number(env.VAULT_TIMEOUT) || 5000,
+      }));
     case 'custom':
       return loadCustomProvider(required(env, 'KEY_PROVIDER_MODULE'), env);
     default:

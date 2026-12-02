@@ -243,6 +243,9 @@ services:
       # Signing keys: where private keys live and are used (they never enter this service).
       - KEY_PROVIDER=${KEY_PROVIDER-vault-transit}
       - VAULT_TRANSIT_MOUNT=${VAULT_TRANSIT_MOUNT-transit}
+      # KEY_PROVIDER=vault-kv (private keys in Vault KV, used inside identity-service as in v2.1)
+      - VAULT_KV_MOUNT=${VAULT_KV_MOUNT-kv}
+      - VAULT_KV_PATH=${VAULT_KV_PATH-rcw/identity/private_keys}
       - REQUIRED_KEY_ALGORITHMS=${REQUIRED_KEY_ALGORITHMS-Ed25519,P-256}
       - ENFORCE_KEY_AUTHORITY=${ENFORCE_KEY_AUTHORITY-true}
       - AUTHORITY_CLAIM=${AUTHORITY_CLAIM-authority}

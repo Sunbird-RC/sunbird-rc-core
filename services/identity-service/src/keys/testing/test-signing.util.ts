@@ -4,7 +4,7 @@ import { SigningService } from '../signing.service';
 import { InMemoryKeyProvider } from './in-memory-key-provider';
 
 export function createTestSigning(prisma: any, provider: KeyProvider = new InMemoryKeyProvider()) {
-  const registry = new KeyRegistryService(prisma);
+  const registry = new KeyRegistryService(prisma, provider);
   return { provider, registry, signing: new SigningService(provider, registry, prisma) };
 }
 
