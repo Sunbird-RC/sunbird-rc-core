@@ -122,7 +122,7 @@ export class DidService {
 
   async generateDID(doc: GenerateDidDTO, ctx: SignContext = {}): Promise<DIDDocument> {
     const didUri: string = this.generateDidUri(doc?.method, doc?.id, doc?.webDidBaseUrl);
-    const withKey = doc?.withKey !== false;
+    const withKey = String(doc?.withKey) !== 'false';
     let keyId: string | undefined;
     let verificationMethod: any;
 

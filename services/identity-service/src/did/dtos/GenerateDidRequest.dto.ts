@@ -57,7 +57,7 @@ export class GenerateDidDTO {
   @ApiProperty({
     required: false,
     default: true,
-    description: 'Set false for identifier-only DIDs (credential ids, status lists, schemas) that never sign anything.',
+    description: 'Set false for identifier-only DIDs (credential ids, status lists, schemas) that never sign anything. No key pair is generated or stored.',
   })
   withKey?: boolean;
 

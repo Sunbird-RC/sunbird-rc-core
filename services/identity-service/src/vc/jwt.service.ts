@@ -56,6 +56,10 @@ export class JwtSignerService {
     if (active) return { kid: active.id };
 
     const didDoc = this.parseDidDoc(identity);
+    // A DID without verification methods (e.g. created with withKey=false) is an identifier only; never add a signing key to it.
+    if (!didDoc.verificationMethod?.length) {
+      throw new BadRequestException(`DID '${signerDID}' has no signing key (no verification method)`);
+    }
     const legacy = (didDoc.verificationMethod || []).find(
       (vm: any) => vm?.publicKeyJwk?.crv === 'P-256',
     );

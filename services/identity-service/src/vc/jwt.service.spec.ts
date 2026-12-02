@@ -1,4 +1,4 @@
-import { NotFoundException, InternalServerErrorException, Logger } from '@nestjs/common';
+import { BadRequestException, NotFoundException, InternalServerErrorException, Logger } from '@nestjs/common';
 import * as jose from 'jose';
 import { JwtSignerService } from './jwt.service';
 import { PrismaService } from '../utils/prisma.service';
@@ -14,7 +14,10 @@ describe('JwtSignerService', () => {
   let didService: { resolveDID: jest.Mock };
   let service: JwtSignerService;
 
-  function baseDidDoc(verificationMethod: any[] = []) {
+  // An issuer DID always has its #key-0 from /did/generate.
+  const issuerKey0 = { id: `${signerDID}#key-0`, type: 'Ed25519VerificationKey2020', controller: signerDID, publicKeyMultibase: 'z6Mk-test' };
+
+  function baseDidDoc(verificationMethod: any[] = [issuerKey0]) {
     return { id: signerDID, verificationMethod, assertionMethod: [], authentication: [] };
   }
 
@@ -94,6 +97,13 @@ describe('JwtSignerService', () => {
       });
       await expect(service.ensureES256Key(signerDID)).rejects.toThrow('not in the key registry');
       expect(prisma.identity.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses to add a key to a DID without verification methods', async () => {
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify({ id: signerDID }) });
+      await expect(service.ensureES256Key(signerDID)).rejects.toThrow(BadRequestException);
+      expect(prisma.identity.update).not.toHaveBeenCalled();
+      expect(await t.registry.listByDid(signerDID)).toHaveLength(0);
     });
 
     it('creates the key in the provider and publishes only its public half', async () => {

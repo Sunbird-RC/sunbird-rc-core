@@ -78,7 +78,16 @@ export default class VcService {
 
     if (!did) throw new NotFoundException('Signer DID not found!');
 
-    const didDoc = (JSON.parse(did.didDoc as string) as DIDDocument);
+    let didDoc: DIDDocument;
+    try {
+      didDoc = (JSON.parse(did.didDoc as string) as DIDDocument);
+    } catch (err) {
+      Logger.error('Error signing the document:', err);
+      throw new InternalServerErrorException(`Error signing the document`);
+    }
+    if (!didDoc.verificationMethod?.length) {
+      throw new BadRequestException(`DID '${signerDID}' has no signing key (no verification method)`);
+    }
     // Data Integrity proofs; the cryptosuite follows the key: Ed25519 -> eddsa-rdfc-2022, P-256 (e.g. Azure Key Vault) -> ecdsa-rdfc-2019.
     const active = (await this.registry.findActive(signerDID, 'Ed25519')) ?? (await this.registry.findActive(signerDID, 'P-256'));
     if (!active) {

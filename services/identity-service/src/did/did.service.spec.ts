@@ -43,6 +43,24 @@ describe('DidService', () => {
     expect(service).toBeDefined();
   });
 
+  it('generates no key pair when withKey is false', async () => {
+    doc.withKey = false;
+    const result = await service.generateDID(doc);
+    expect(result.id.split(':')[1]).toEqual('C4GT');
+    expect(result.alsoKnownAs).toEqual(doc.alsoKnownAs);
+    expect(result.verificationMethod).toBeUndefined();
+    expect(result.authentication).toBeUndefined();
+    expect(result.assertionMethod).toBeUndefined();
+    expect(await t.registry.listByDid(result.id)).toHaveLength(0);
+  });
+
+  it('treats withKey sent as the string "false" the same as false', async () => {
+    (doc as any).withKey = 'false';
+    const result = await service.generateDID(doc);
+    expect(result.verificationMethod).toBeUndefined();
+    expect(await t.registry.listByDid(result.id)).toHaveLength(0);
+  });
+
   it('should generate a DID with a custom method', async () => {
     const result = await service.generateDID(doc);
     expect(result).toBeDefined();
@@ -142,12 +160,6 @@ describe('DidService', () => {
     const result = await service.generateDID(doc);
     expect(result.verificationMethod[0].publicKeyJwk.crv).toBe('P-256');
     expect((await t.registry.findById(`${result.id}#key-0`)).algorithm).toBe('P-256');
-  });
-
-  it('creates keyless DIDs when withKey is false', async () => {
-    const result = await service.generateDID({ ...doc, withKey: false });
-    expect(result.verificationMethod).toBeUndefined();
-    expect(await t.registry.listByDid(result.id)).toEqual([]);
   });
 
   it('records the caller authority on the key (token claim wins over the request body)', async () => {
