@@ -1,17 +1,6 @@
-# Throwaway stack for the OpenID Foundation conformance tests (scripts/conformance/run-oid4vci.sh).
-#
-# - RC: the four V2 services, built from this checkout, plus Postgres and Vault.
-#   Vault runs in dev mode (in memory, already unsealed, fixed root token), which
-#   is fine here because the stack only lives for one test run.
-# - OIDF conformance suite: prebuilt images of a tagged release, pinned by tag and
-#   digest, so the suite only changes when the pins are updated on purpose. Pin
-#   release tags, not `latest`: an earlier digest pin of `latest` disappeared from
-#   GitLab's registry within a week.
-#   Keep SUITE_COMMIT in run-oid4vci.sh on the same release.
-#
-# Everything shares one network, so the suite reaches RC as http://oid4vc-service:3400.
-# Host ports are unusual on purpose, so this can run next to a local dev stack, and are
-# bound to 127.0.0.1 only: the RC services run with auth off.
+# Throwaway stack for run-oid4vci.sh: the V2 services built from this checkout, and the
+# OIDF suite pinned to a release tag (keep SUITE_COMMIT in run-oid4vci.sh in step).
+# Ports bind to 127.0.0.1 only, since the services run with auth off.
 
 name: rc-conformance
 
@@ -20,7 +9,6 @@ services:
     image: postgres:14
     environment:
       POSTGRES_USER: postgres
-      # No password: the database is only reachable on the throwaway compose network
       POSTGRES_HOST_AUTH_METHOD: trust
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U postgres" ]
@@ -100,7 +88,6 @@ services:
       credential: { condition: service_healthy }
     environment:
       PORT: "3400"
-      # The issuer identifier the suite tests: it must be reachable from the suite's container
       PUBLIC_URL: http://oid4vc-service:3400
       INTERNAL_URL: http://oid4vc-service:3400
       CREDENTIAL_SERVICE_BASE_URL: http://credential:3000
@@ -144,5 +131,4 @@ services:
     networks:
       default:
         aliases:
-          # lets the suite's own requests to its public hostname reach nginx
           - localhost.emobix.co.uk

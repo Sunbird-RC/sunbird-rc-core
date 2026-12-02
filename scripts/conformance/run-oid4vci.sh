@@ -1,31 +1,12 @@
 #!/usr/bin/env bash
-# Runs the OpenID Foundation OID4VCI 1.0 issuer metadata test against Sunbird RC.
+# Runs the OIDF OID4VCI 1.0 issuer metadata test against RC. See docs/conformance/README.md.
 #
-# Two modes:
-#   ./run-oid4vci.sh
-#       Builds the V2 services from this checkout, starts them with the suite
-#       (docker-compose.yml next to this script), creates a test issuer DID and an
-#       SD-JWT schema, runs the test, and compares the result with
-#       oid4vci-expected-failures.json. Exit code 0 means the failures and warnings
-#       match that file exactly: nothing new, and nothing listed that no longer happens.
-#   ISSUER_URL=https://sandbox-rc.sunbird.org ./run-oid4vci.sh
-#       Tests an existing deployment instead. Only the suite is started; nothing
-#       is created on the deployment (the metadata test only sends GET requests).
-#       No expected-failures file is used, so every failure is reported.
+#   ./run-oid4vci.sh                     build and test this checkout
+#   ISSUER_URL=https://... ./run-oid4vci.sh   test a deployment (GET requests only)
 #
-# Optional environment:
-#   CREDENTIAL_CONFIGURATION_ID  which credential configuration to test (default:
-#                                the test schema, or the first SD-JWT one on ISSUER_URL)
-#   RESULTS_DIR                  where the suite's exported results go
-#   KEEP_STACK=true              leave the containers (and built images) in place afterwards
-#
-# Needs: docker with compose v2, curl, git, python3 with venv (python3-venv on
-# Debian/Ubuntu). Host ports 8443/8444 (suite) and
-# 13332/13333/13400 (RC) must be free.
-#
-# Apple Silicon: run with DOCKER_DEFAULT_PLATFORM=linux/amd64. credential-schema's
-# `prisma generate` fails in an arm64 build. The emulated build is slow (~20 min).
-# The suite containers still run natively (see "Starting the conformance suite").
+# Optional: CREDENTIAL_CONFIGURATION_ID, RESULTS_DIR, KEEP_STACK=true.
+# Needs docker compose v2, curl, git, python3 with venv, and ports 8443, 8444, 13332,
+# 13333 and 13400 free. On Apple Silicon set DOCKER_DEFAULT_PLATFORM=linux/amd64.
 
 set -euo pipefail
 
@@ -33,17 +14,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="$HERE/docker-compose.yml"
 EXPECTED_FAILURES="$HERE/oid4vci-expected-failures.json"
 
-# Suite scripts (run-test-plan.py) at the commit of the pinned image release (release-v5.3.5)
+# Same release as the suite images (release-v5.3.5)
 SUITE_REPO="https://gitlab.com/openid/conformance-suite.git"
 SUITE_COMMIT="246b2c14b8562012b02d0ac462d667fe49e1a937"
 SUITE_URL="https://localhost.emobix.co.uk:8443/"
 SUITE_MTLS_URL="https://localhost.emobix.co.uk:8444/"
 
-# OID4VCI 1.0 issuer plan, metadata test only. The flow tests need DPoP or mTLS
-# sender-constrained tokens and private_key_jwt, mTLS or attestation client
-# authentication, which RC doesn't support yet (see docs/conformance/EXCEPTIONS.md,
-# "OIDF conformance"). The metadata test sends no client authentication, but the plan
-# still needs a client_auth_type the suite accepts for it, hence private_key_jwt.
+# Metadata test only; the flow tests need DPoP and client authentication (see EXCEPTIONS.md).
 PLAN="oid4vci-1_0-issuer-test-plan[fapi_profile=vci][credential_format=sd_jwt_vc]\
 [vci_grant_type=pre_authorization_code][client_auth_type=private_key_jwt][sender_constrain=dpop]\
 [authorization_request_type=simple][vci_authorization_code_flow_variant=issuer_initiated]\
@@ -71,8 +48,7 @@ on_exit() {
     compose logs --tail 80 || true
   fi
   if [[ "$KEEP_STACK" != "true" ]]; then
-    # --rmi local also deletes the four RC images built for this run (~several GB),
-    # so repeated local runs don't fill the disk. The pulled suite images are kept.
+    # also deletes the RC images built for this run, so local runs don't fill the disk
     log "Removing the test stack and its built images"
     compose down -v --remove-orphans --rmi local >/dev/null 2>&1 || true
   fi
@@ -82,8 +58,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# Prints the id of the first SD-JWT credential configuration in issuer metadata read
-# from stdin, or the one whose scope is $1 if given.
+# First SD-JWT credential configuration id in the metadata on stdin (or the one with scope $1)
 pick_sd_jwt_config() {
   python3 -c '
 import json, sys
@@ -97,15 +72,13 @@ for cid, c in configs.items():
 
 if [[ -z "$ISSUER_URL" ]]; then
   log "Building and starting RC from this checkout"
-  # identity-service first: the kv engine must exist before anything creates a DID
-  # (oid4vc-service generates its own issuer DID when it starts)
+  # Vault kv must exist before oid4vc-service starts, as it creates a DID at startup
   compose up -d --build --wait db vault identity
 
   log "Enabling the kv-v2 secrets engine identity-service stores keys in"
   vault_cli() {
     compose exec -T -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=conformance-root-token vault vault "$@"
   }
-  # Already enabled when re-running against a stack kept with KEEP_STACK=true
   if ! vault_cli secrets list -format=json | python3 -c 'import json,sys; sys.exit(0 if "kv/" in json.load(sys.stdin) else 1)'; then
     vault_cli secrets enable -path=kv kv-v2
   fi
@@ -161,7 +134,6 @@ EOF
     exit 1
   fi
 
-  # The suite reaches RC on the compose network, so it tests this issuer identifier
   issuer_for_suite="http://oid4vc-service:3400"
   config_id="${CREDENTIAL_CONFIGURATION_ID:-$(curl -fsS http://localhost:13400/.well-known/openid-credential-issuer \
     | pick_sd_jwt_config "$schema_name")}"
@@ -178,14 +150,11 @@ fi
 log "Testing $issuer_for_suite, credential configuration $config_id"
 
 log "Starting the conformance suite"
-# The suite images are multi-arch, so run them natively: DOCKER_DEFAULT_PLATFORM is
-# only for the RC build. Under amd64 emulation mongo 5+ exits (no AVX) and the suite
-# server can't start. Pull first, because `up` reuses a cached image of another platform.
+# Run the suite natively: under amd64 emulation its mongo won't start (no AVX)
 env -u DOCKER_DEFAULT_PLATFORM docker compose -f "$COMPOSE_FILE" pull --quiet oidf-mongodb oidf-server oidf-nginx
 env -u DOCKER_DEFAULT_PLATFORM docker compose -f "$COMPOSE_FILE" up -d oidf-mongodb oidf-server oidf-nginx
 for _ in $(seq 1 60); do
   curl -fsk -o /dev/null "${SUITE_URL}api/runner/available" && break
-  # Stop waiting if the suite server has already exited (e.g. its database didn't start)
   if [[ -z "$(compose ps -q --status running oidf-server)" ]]; then
     echo "The conformance suite server exited before it was ready" >&2
     exit 1
@@ -201,7 +170,7 @@ git -C "$WORK_DIR/suite" checkout -q FETCH_HEAD
 python3 -m venv "$WORK_DIR/venv"
 "$WORK_DIR/venv/bin/pip" install -q -r "$WORK_DIR/suite/scripts/requirements.txt"
 
-# Test client keys: reuse the suite's own published test key, so no key is kept in this repo
+# Client keys come from the suite's sample config, so none are stored here
 python3 - "$WORK_DIR/suite" "$issuer_for_suite" "$config_id" > "$WORK_DIR/config.json" <<'EOF'
 import json, sys
 suite, issuer, config_id = sys.argv[1:4]
