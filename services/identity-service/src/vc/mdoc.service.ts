@@ -1,4 +1,5 @@
 import { HttpException, Injectable, Logger, NotFoundException, InternalServerErrorException } from '@nestjs/common';
+import { importOnce } from '../utils/esm-import';
 import { PrismaService } from '../utils/prisma.service';
 import { SigningService } from '../keys/signing.service';
 import { KeyRegistryService } from '../keys/key-registry.service';
@@ -153,7 +154,7 @@ export class MdocService {
         issuerAuth.encodedProtectedHeaders, new Uint8Array(), issuerAuth.payload,
       );
       issuerAuth.signature = await this.signing.sign(keyId, toBeSigned, 'mdoc', ctx);
-      const { MDoc } = await import('@auth0/mdl');
+      const { MDoc } = await importOnce('@auth0/mdl');
       const mdoc = new MDoc([signed]);
       return mdoc.encode().toString('base64url');
     } catch (err) {

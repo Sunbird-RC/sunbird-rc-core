@@ -1,4 +1,5 @@
 import { BadRequestException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
+import { importOnce } from '../utils/esm-import';
 import { PrismaService } from '../utils/prisma.service';
 import { DidService } from '../did/did.service';
 const { DIDDocument } = require('did-resolver');
@@ -37,11 +38,18 @@ export default class VcService {
     this.init();
   }
 
-  async init() {
-    const {Ed25519VerificationKey2020} = await import('@digitalbazaar/ed25519-verification-key-2020');
-    const {Ed25519Signature2020} = await import('@digitalbazaar/ed25519-signature-2020');
-    const {Ed25519VerificationKey2018} = await import('@digitalbazaar/ed25519-verification-key-2018');
-    const {Ed25519Signature2018} = await import('@digitalbazaar/ed25519-signature-2018');
+  private ready?: Promise<void>;
+
+  // Loads the ESM libraries once; every caller waits on the same load.
+  init(): Promise<void> {
+    return (this.ready ??= this.load().catch((err) => { this.ready = undefined; throw err; }));
+  }
+
+  private async load() {
+    const {Ed25519VerificationKey2020} = await importOnce('@digitalbazaar/ed25519-verification-key-2020');
+    const {Ed25519Signature2020} = await importOnce('@digitalbazaar/ed25519-signature-2020');
+    const {Ed25519VerificationKey2018} = await importOnce('@digitalbazaar/ed25519-verification-key-2018');
+    const {Ed25519Signature2018} = await importOnce('@digitalbazaar/ed25519-signature-2018');
     this.map.Ed25519VerificationKey2020 = Ed25519VerificationKey2020;
     this.map.JsonWebKey2020 = Ed25519VerificationKey2020;
     this.map.Ed25519Signature2020 = Ed25519Signature2020;
@@ -49,9 +57,9 @@ export default class VcService {
     this.map.Ed25519Signature2018 = Ed25519Signature2018;
     this.map.RsaSignature2018 = jsigs2.suites.RsaSignature2018;
     this.map.RsaVerificationKey2018 = RSAKeyPair;
-    const {DataIntegrityProof} = await import('@digitalbazaar/data-integrity');
-    const {cryptosuite: ecdsaRdfc2019} = await import('@digitalbazaar/ecdsa-rdfc-2019-cryptosuite');
-    const {cryptosuite: eddsaRdfc2022} = await import('@digitalbazaar/eddsa-rdfc-2022-cryptosuite');
+    const {DataIntegrityProof} = await importOnce('@digitalbazaar/data-integrity');
+    const {cryptosuite: ecdsaRdfc2019} = await importOnce('@digitalbazaar/ecdsa-rdfc-2019-cryptosuite');
+    const {cryptosuite: eddsaRdfc2022} = await importOnce('@digitalbazaar/eddsa-rdfc-2022-cryptosuite');
     this.map.DataIntegrityProof = DataIntegrityProof;
     this.map.ecdsaRdfc2019 = ecdsaRdfc2019;
     this.map.eddsaRdfc2022 = eddsaRdfc2022;

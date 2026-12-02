@@ -1,4 +1,5 @@
 import * as jose from 'jose';
+import { importOnce } from '../../utils/esm-import';
 import VcService from '../../vc/vc.service';
 import { JwtSignerService } from '../../vc/jwt.service';
 import { DidService } from '../../did/did.service';
@@ -18,8 +19,8 @@ class MemoryKvStore implements KvStore {
 // A DID as v2.1 created it: DID document in the database, private keys in Vault KV under the DID.
 // v2.1 DIDs have one key-0; with2018 adds a second (2018-format) Ed25519 key to cover that encoding too.
 async function v21Did(store: MemoryKvStore, did: string, with2018 = true) {
-  const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
-  const { Ed25519VerificationKey2018 } = await import('@digitalbazaar/ed25519-verification-key-2018');
+  const { Ed25519VerificationKey2020 } = await importOnce('@digitalbazaar/ed25519-verification-key-2020');
+  const { Ed25519VerificationKey2018 } = await importOnce('@digitalbazaar/ed25519-verification-key-2018');
   const key2020 = await Ed25519VerificationKey2020.generate({ id: `${did}#key-0`, controller: did });
   const { privateKeyMultibase, ...vm2020 } = key2020.export({ publicKey: true, privateKey: true, includeContext: true });
   const key2018 = await Ed25519VerificationKey2018.generate({ id: `${did}#key-2018`, controller: did });

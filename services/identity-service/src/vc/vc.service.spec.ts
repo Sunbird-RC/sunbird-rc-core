@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException, InternalServerErrorException } from '@nestjs/common';
+import { importOnce } from '../utils/esm-import';
 import VcService from './vc.service';
 import { PrismaService } from '../utils/prisma.service';
 import { DidService } from '../did/did.service';
@@ -129,8 +130,8 @@ describe('VcService', () => {
     });
 
     it('still verifies an Ed25519Signature2020 proof issued before this release', async () => {
-      const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
-      const { Ed25519Signature2020 } = await import('@digitalbazaar/ed25519-signature-2020');
+      const { Ed25519VerificationKey2020 } = await importOnce('@digitalbazaar/ed25519-verification-key-2020');
+      const { Ed25519Signature2020 } = await importOnce('@digitalbazaar/ed25519-signature-2020');
       const did = `did:test:legacy-${Date.now()}`;
       const key = await Ed25519VerificationKey2020.generate({ id: `${did}#key-0`, controller: did });
       const vm = { '@context': 'https://w3id.org/security/suites/ed25519-2020/v1', ...key.export({ publicKey: true }) };

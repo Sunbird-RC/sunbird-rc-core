@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
+import { importOnce } from '../utils/esm-import';
 import { PrismaService } from '../utils/prisma.service';
 import { v4 as uuid } from 'uuid';
 import { SigningService } from '../keys/signing.service';
@@ -35,9 +36,16 @@ export class DidService {
     this.init();
   }
 
-  async init() {
-    const {Ed25519VerificationKey2020} = await import('@digitalbazaar/ed25519-verification-key-2020');
-    const {Ed25519VerificationKey2018} = await import('@digitalbazaar/ed25519-verification-key-2018');
+  private ready?: Promise<void>;
+
+  // Loads the ESM libraries once; every caller waits on the same load.
+  init(): Promise<void> {
+    return (this.ready ??= this.load().catch((err) => { this.ready = undefined; throw err; }));
+  }
+
+  private async load() {
+    const {Ed25519VerificationKey2020} = await importOnce('@digitalbazaar/ed25519-verification-key-2020');
+    const {Ed25519VerificationKey2018} = await importOnce('@digitalbazaar/ed25519-verification-key-2018');
     this.keys['Ed25519Signature2020'] = {
       name: 'Ed25519VerificationKey2020',
       key: Ed25519VerificationKey2020
@@ -57,8 +65,8 @@ export class DidService {
       name: 'JsonWebKey2020',
       key: null
     };
-    const { Resolver } = await import('did-resolver');
-    const { getResolver } = await import('web-did-resolver');
+    const { Resolver } = await importOnce('did-resolver');
+    const { getResolver } = await importOnce('web-did-resolver');
     const webResolver = getResolver();
     this.didResolver = new Resolver({
       ...webResolver
