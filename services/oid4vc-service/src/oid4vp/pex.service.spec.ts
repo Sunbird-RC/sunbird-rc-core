@@ -182,4 +182,79 @@ describe('PexService', () => {
     expect(res.satisfied).toBe(true);
     expect(res.matched.teacher).toEqual({ name: 'Alice' });
   });
+
+  describe('credential-level fields on an ldp_vc', () => {
+    // An ldp_vc's claims are its credentialSubject, but a verifier also has to
+    // pin the credential TYPE and learn the ISSUER — both live on the credential
+    // itself. Without them a PEX request can neither stop an unrelated credential
+    // satisfying it nor give the relying party an issuer to check trust against.
+    const ldp = [
+      {
+        types: ['VerifiableCredential', 'AgeVerificationCredential'],
+        format: 'ldp_vc',
+        claims: { id: 'did:jwk:holder', ageOver18: true, name: 'Meera' },
+        credential: {
+          type: ['VerifiableCredential', 'AgeVerificationCredential'],
+          issuer: 'did:web:issuer.example',
+          credentialSubject: { id: 'did:jwk:holder', ageOver18: true, name: 'Meera' },
+        },
+      },
+    ];
+    const definition = (typeFilter: any) => ({
+      input_descriptors: [
+        {
+          id: 'age',
+          format: { ldp_vc: { proof_type: ['Ed25519Signature2020'] } },
+          constraints: {
+            fields: [
+              { path: ['$.type'], filter: typeFilter },
+              { path: ['$.credentialSubject.ageOver18'] },
+              { path: ['$.issuer'] },
+            ],
+          },
+        },
+      ],
+    });
+
+    it('resolves $.type and $.issuer against the credential, subject claims against the subject', () => {
+      const res = pex.evaluate(definition({ type: 'array', contains: { const: 'AgeVerificationCredential' } }), ldp);
+      expect(res.satisfied).toBe(true);
+      expect(res.matched.age).toEqual({
+        type: ['VerifiableCredential', 'AgeVerificationCredential'],
+        ageOver18: true,
+        issuer: 'did:web:issuer.example',
+      });
+    });
+
+    it('accepts the {type: object, pattern} type filter the Brazil verifiers send', () => {
+      const res = pex.evaluate(definition({ type: 'object', pattern: 'AgeVerificationCredential' }), ldp);
+      expect(res.satisfied).toBe(true);
+    });
+
+    it('refuses a credential of another type', () => {
+      for (const filter of [
+        { type: 'array', contains: { const: 'FarmerCredential' } },
+        { type: 'object', pattern: 'FarmerCredential' },
+      ]) {
+        expect(pex.evaluate(definition(filter), ldp).satisfied).toBe(false);
+      }
+    });
+
+    it('a subject claim still wins over a credential-level field of the same name', () => {
+      const shadowed = [{ ...ldp[0], claims: { ...ldp[0].claims, issuer: 'subject-value' } }];
+      const res = pex.evaluate(
+        { input_descriptors: [{ id: 'x', constraints: { fields: [{ path: ['$.issuer'] }] } }] },
+        shadowed,
+      );
+      expect(res.matched.x).toEqual({ issuer: 'subject-value' });
+    });
+
+    it('does not reach the credential for formats that carry none', () => {
+      const res = pex.evaluate(
+        { input_descriptors: [{ id: 'x', constraints: { fields: [{ path: ['$.issuer'] }] } }] },
+        presented,
+      );
+      expect(res.satisfied).toBe(false);
+    });
+  });
 });

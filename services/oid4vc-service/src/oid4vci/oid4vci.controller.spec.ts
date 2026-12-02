@@ -25,7 +25,8 @@ describe('Oid4vciController', () => {
 
       const result = controller.createOffer(body);
       expect(result).toBe(expected);
-      expect(oid4vci.createOffer).toHaveBeenCalledWith(body);
+      // No Authorization header in this direct call; the guard-forwarded header is the 2nd arg.
+      expect(oid4vci.createOffer).toHaveBeenCalledWith(body, undefined);
     });
   });
 
