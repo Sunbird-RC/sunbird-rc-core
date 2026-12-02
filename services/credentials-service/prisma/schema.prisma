@@ -72,9 +72,20 @@ model CredentialStatusEvents {
   action       String
   fromStatus   String
   toStatus     String
-  actor        String?
-  reason       String?
+  reasonCode   String
+  note         String?
   createdAt    DateTime @default(now())
 
   @@index([credentialId, createdAt])
+}
+
+model StatusReasons {
+  action      String
+  code        String
+  label       String
+  description String?
+  active      Boolean @default(true)
+  sortOrder   Int     @default(0)
+
+  @@id([action, code])
 }

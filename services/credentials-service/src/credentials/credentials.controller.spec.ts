@@ -30,6 +30,7 @@ describe('CredentialsController', () => {
             suspendCredential: jest.fn(),
             reinstateCredential: jest.fn(),
             getStatusHistory: jest.fn(),
+            getStatusReasons: jest.fn(),
             verifyCredentialById: jest.fn(),
             verifyCredential: jest.fn(),
             getRevocationList: jest.fn(),
@@ -150,14 +151,23 @@ describe('CredentialsController', () => {
     });
   });
 
+  describe('status reasons', () => {
+    it('GET status-reasons passes the action filter to the service', async () => {
+      const out = { SUSPEND: [] };
+      const spy = jest.spyOn(service, 'getStatusReasons').mockResolvedValue(out as any);
+      expect(await controller.getStatusReasons('suspend')).toBe(out);
+      expect(spy).toHaveBeenCalledWith('suspend');
+    });
+  });
+
   describe('suspend, reinstate, revoke and history', () => {
-    const body = { actor: 'registrar', reason: 'under review' };
+    const body = { reasonCode: 'OTHER', note: 'under review' };
 
     it.each([
       ['suspendCredential', 'suspendCredential'],
       ['reinstateCredential', 'reinstateCredential'],
       ['revokeCredential', 'revokeCredential'],
-    ])('%s passes the id and the who/why body to the service', async (method, serviceMethod) => {
+    ])('%s passes the id and the reason body to the service', async (method, serviceMethod) => {
       const out = { id: 'c1' };
       jest.spyOn(service, serviceMethod as any).mockResolvedValue(out as any);
       expect(await (controller as any)[method]('c1', body)).toBe(out);

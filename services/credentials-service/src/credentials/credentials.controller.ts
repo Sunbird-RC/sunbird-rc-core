@@ -74,6 +74,14 @@ export class CredentialsController {
     );
   }
 
+  @ApiTags('Status')
+  @Get('status-reasons')
+  @ApiQuery({ name: 'action', required: false, description: 'revoke, suspend or reinstate. Without it, all three are returned.' })
+  @ApiResponse({ description: 'The reason codes a caller may use, per action, with a label and description for display: { REVOKE: [{ code, label, description }], ... }' })
+  getStatusReasons(@Query('action') action?: string) {
+    return this.credentialsService.getStatusReasons(action);
+  }
+
   @Get(':id')
   @ApiResponse({
     type: GetCredentialByIdResponseDTO,
@@ -126,28 +134,28 @@ export class CredentialsController {
 
   @ApiTags('Status')
   @Post(':id/revoke')
-  @ApiResponse({ description: 'Revokes the credential permanently and records who did it and why.' })
+  @ApiResponse({ description: 'Revokes the credential permanently. Needs a reasonCode from GET /credentials/status-reasons?action=revoke and may carry a short note.' })
   revokeCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
     return this.credentialsService.revokeCredential(id, body);
   }
 
   @ApiTags('Status')
   @Post(':id/suspend')
-  @ApiResponse({ description: 'Suspends an ISSUED credential (reversible) and records who did it and why.' })
+  @ApiResponse({ description: 'Suspends an ISSUED credential (reversible). Needs a reasonCode from GET /credentials/status-reasons?action=suspend and may carry a short note.' })
   suspendCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
     return this.credentialsService.suspendCredential(id, body);
   }
 
   @ApiTags('Status')
   @Post(':id/reinstate')
-  @ApiResponse({ description: 'Reinstates a SUSPENDED credential. A revoked credential is refused (409).' })
+  @ApiResponse({ description: 'Reinstates a SUSPENDED credential. Needs a reasonCode from GET /credentials/status-reasons?action=reinstate and may carry a short note. A revoked credential is refused (409).' })
   reinstateCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
     return this.credentialsService.reinstateCredential(id, body);
   }
 
   @ApiTags('Status')
   @Get(':id/status-history')
-  @ApiResponse({ description: 'Every status change of the credential, oldest first: action, who, why and when.' })
+  @ApiResponse({ description: 'Every status change of the credential, oldest first: action, states, reason code, note and time.' })
   getStatusHistory(@Param('id') id: string) {
     return this.credentialsService.getStatusHistory(id);
   }

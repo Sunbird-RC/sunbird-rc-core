@@ -47,7 +47,7 @@ maybe('suspension and reinstatement against a real database', () => {
   const susBit = async (row: any) => (await lists.checkBit(row.suspensionListCredential, row.suspensionListIndex, 'suspension')).result;
   const revBit = async (row: any) => (await lists.checkBit(row.statusListCredential, row.statusListIndex, 'revocation')).result;
   const history = (id: string) => prisma.credentialStatusEvents.findMany({ where: { credentialId: id }, orderBy: { createdAt: 'asc' } });
-  const who = { actor: 'registrar', reason: 'test' };
+  const who = { reasonCode: 'OTHER', note: 'test' };
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
@@ -118,9 +118,9 @@ maybe('suspension and reinstatement against a real database', () => {
     expect((await prisma.verifiableCredentials.findUnique({ where: { id: row.id } })).status).toBe('ISSUED');
 
     const events = await creds.getStatusHistory(row.id);
-    expect(events.map((e) => [e.action, e.fromStatus, e.toStatus, e.actor, e.reason])).toEqual([
-      ['SUSPEND', 'ISSUED', 'SUSPENDED', 'registrar', 'test'],
-      ['REINSTATE', 'SUSPENDED', 'ISSUED', 'registrar', 'test'],
+    expect(events.map((e) => [e.action, e.fromStatus, e.toStatus, e.reasonCode, e.note])).toEqual([
+      ['SUSPEND', 'ISSUED', 'SUSPENDED', 'OTHER', 'test'],
+      ['REINSTATE', 'SUSPENDED', 'ISSUED', 'OTHER', 'test'],
     ]);
   });
 
@@ -217,5 +217,42 @@ maybe('suspension and reinstatement against a real database', () => {
     expect(await lists.getStatusListToken(row.suspensionListCredential)).toBeNull();
     const meta = await lists.getStatusListCredentialWithMeta(row.suspensionListCredential);
     expect((meta.signed as any).credentialSubject.statusPurpose).toBe('suspension');
+  });
+
+  it('the migration seeds the reason list, and the service reads it from the table', async () => {
+    const out = await creds.getStatusReasons();
+    expect(out.REVOKE.map((r) => r.code)).toEqual(['ISSUED_IN_ERROR', 'FRAUD', 'CREDENTIAL_LOST_OR_STOLEN', 'HOLDER_REQUEST', 'NO_LONGER_ELIGIBLE', 'OTHER']);
+    expect(out.SUSPEND.map((r) => r.code)).toEqual(['UNDER_INVESTIGATION', 'HOLDER_REQUEST', 'PENDING_DOCUMENTS', 'ADMINISTRATIVE_HOLD', 'OTHER']);
+    expect(out.REINSTATE.map((r) => r.code)).toEqual(['INVESTIGATION_CLEARED', 'ISSUE_RESOLVED', 'HOLDER_REQUEST', 'SUSPENDED_IN_ERROR', 'OTHER']);
+    expect(out.REVOKE[0]).toMatchObject({ label: 'Issued in error' });
+    expect(out.REVOKE[0].description).toEqual(expect.any(String));
+  });
+
+  it('switching a code off refuses it at once, switching it on accepts it again, and history keeps old codes', async () => {
+    const row = await issue();
+    const key = { action_code: { action: 'SUSPEND', code: 'PENDING_DOCUMENTS' } };
+    await creds.suspendCredential(row.id, { reasonCode: 'PENDING_DOCUMENTS' });
+    await creds.reinstateCredential(row.id, who);
+    await prisma.statusReasons.update({ where: key, data: { active: false } });
+    try {
+      expect((await creds.getStatusReasons('suspend')).SUSPEND.map((r) => r.code)).not.toContain('PENDING_DOCUMENTS');
+      await expect(creds.suspendCredential(row.id, { reasonCode: 'PENDING_DOCUMENTS' })).rejects.toThrow(/reasonCode is required/);
+      expect((await creds.getStatusHistory(row.id)).map((e) => e.reasonCode)).toEqual(['PENDING_DOCUMENTS', 'OTHER']);
+    } finally {
+      await prisma.statusReasons.update({ where: key, data: { active: true } });
+    }
+    await expect(creds.suspendCredential(row.id, { reasonCode: 'PENDING_DOCUMENTS' })).resolves.toMatchObject({ status: 'SUSPENDED' });
+  });
+
+  it('a new row is a new code, and it is shown in sortOrder', async () => {
+    const row = await issue();
+    await prisma.statusReasons.create({ data: { action: 'SUSPEND', code: 'AUDIT_HOLD', label: 'Audit hold', sortOrder: 5 } });
+    try {
+      const list = (await creds.getStatusReasons('suspend')).SUSPEND;
+      expect(list[0]).toMatchObject({ code: 'AUDIT_HOLD', label: 'Audit hold', description: null });
+      await expect(creds.suspendCredential(row.id, { reasonCode: 'AUDIT_HOLD', note: 'q4 audit' })).resolves.toMatchObject({ reasonCode: 'AUDIT_HOLD' });
+    } finally {
+      await prisma.statusReasons.delete({ where: { action_code: { action: 'SUSPEND', code: 'AUDIT_HOLD' } } });
+    }
   });
 });

@@ -9,9 +9,24 @@ afterAll(async () => {
   await Promise.all(services.map((s) => s.init()));
 });
 
-const WHO = { actor: 'registrar@issuer', reason: 'under investigation' };
+const WHO = { reasonCode: 'OTHER', note: 'under investigation' };
 
-const buildState = (row: any = {}) => {
+// the rows the migration seeds into StatusReasons
+const seed = (action: string, codes: string[]) => codes.map((code, i) => ({ action, code, label: code, description: null, active: true, sortOrder: (i + 1) * 10 }));
+const SEEDED = [
+  ...seed('REVOKE', ['ISSUED_IN_ERROR', 'FRAUD', 'CREDENTIAL_LOST_OR_STOLEN', 'HOLDER_REQUEST', 'NO_LONGER_ELIGIBLE', 'OTHER']),
+  ...seed('SUSPEND', ['UNDER_INVESTIGATION', 'HOLDER_REQUEST', 'PENDING_DOCUMENTS', 'ADMINISTRATIVE_HOLD', 'OTHER']),
+  ...seed('REINSTATE', ['INVESTIGATION_CLEARED', 'ISSUE_RESOLVED', 'HOLDER_REQUEST', 'SUSPENDED_IN_ERROR', 'OTHER']),
+];
+const reasonsTable = (rows: any[]) => ({
+  findMany: jest.fn(async ({ where }: any) =>
+    rows.filter((r) => (where.active === undefined || r.active === where.active) && (!where.action || r.action === where.action))
+  ),
+});
+const REASON_CODES: Record<string, string[]> = {};
+SEEDED.forEach((r) => (REASON_CODES[r.action] ||= []).push(r.code));
+
+const buildState = (row: any = {}, reasonRows: any[] = SEEDED) => {
   process.env.STATUS_LIST_ENABLED = 'true';
   const current = {
     status: VCStatus.ISSUED,
@@ -25,6 +40,7 @@ const buildState = (row: any = {}) => {
   };
   const prisma: any = {
     verifiableCredentials: { findUnique: jest.fn().mockResolvedValue(current) },
+    statusReasons: reasonsTable(reasonRows),
     credentialStatusEvents: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
@@ -96,23 +112,112 @@ describe('CredentialsService.suspendCredential', () => {
   });
 
   it.each([
-    [{}, 'actor and reason are required'],
-    [{ actor: 'a' }, 'actor and reason are required'],
-    [{ reason: 'r' }, 'actor and reason are required'],
-    [{ actor: '  ', reason: 'r' }, 'actor and reason are required'],
-    [{ actor: 5, reason: 'r' }, 'actor and reason are required'],
-  ])('who and why are required: %j is a 400 and nothing is read or written', async (body: any, message) => {
+    [{}, /reasonCode is required for suspend/],
+    [{ note: 'only a note' }, /reasonCode is required for suspend/],
+    [{ reasonCode: '' }, /reasonCode is required for suspend/],
+    [{ reasonCode: '   ' }, /reasonCode is required for suspend/],
+    [{ reasonCode: 5 }, /reasonCode is required for suspend/],
+    [{ reasonCode: 'made_up' }, /reasonCode is required for suspend/],
+    [{ reasonCode: 'under_investigation' }, /reasonCode is required for suspend/],
+    [{ reasonCode: 'FRAUD' }, /reasonCode is required for suspend/],
+    [{ reasonCode: 'OTHER', note: 5 }, /note must be text/],
+    [{ reasonCode: 'OTHER', note: 'x'.repeat(501) }, /note must be text of up to 500/],
+  ])('a reason code from the list is required: %j is a 400 and nothing is read or written', async (body: any, message) => {
     const { service, prisma } = buildState();
     await expect(service.suspendCredential('c1', body)).rejects.toThrow(BadRequestException);
     await expect(service.suspendCredential('c1', body)).rejects.toThrow(message);
     expect(prisma.verifiableCredentials.findUnique).not.toHaveBeenCalled();
   });
+
+  it('the 400 lists the codes that are allowed', async () => {
+    const { service } = buildState();
+    await expect(service.suspendCredential('c1', {})).rejects.toThrow('UNDER_INVESTIGATION, HOLDER_REQUEST, PENDING_DOCUMENTS, ADMINISTRATIVE_HOLD, OTHER');
+  });
 });
 
-describe('suspend: reason length', () => {
-  it('a reason over 1000 characters is a 400', async () => {
+describe('the reason list comes from the database', () => {
+  it('getStatusReasons groups the active rows by action, in display order', async () => {
     const { service } = buildState();
-    await expect(service.suspendCredential('c1', { actor: 'a', reason: 'x'.repeat(1001) })).rejects.toThrow(BadRequestException);
+    const out = await service.getStatusReasons();
+    expect(Object.keys(out)).toEqual(['REVOKE', 'SUSPEND', 'REINSTATE']);
+    expect(out.REVOKE.map((r) => r.code)).toEqual(REASON_CODES.REVOKE);
+    expect(out.SUSPEND[0]).toEqual({ code: 'UNDER_INVESTIGATION', label: 'UNDER_INVESTIGATION', description: null });
+  });
+
+  it('?action= narrows it, and is not case sensitive', async () => {
+    const { service } = buildState();
+    expect(Object.keys(await service.getStatusReasons('suspend'))).toEqual(['SUSPEND']);
+    expect(Object.keys(await service.getStatusReasons('Revoke'))).toEqual(['REVOKE']);
+  });
+
+  it('an unknown action is a 400', async () => {
+    const { service } = buildState();
+    await expect(service.getStatusReasons('delete')).rejects.toThrow(BadRequestException);
+  });
+
+  it('only active rows are offered', async () => {
+    const rows = SEEDED.map((r) => (r.action === 'SUSPEND' && r.code === 'PENDING_DOCUMENTS' ? { ...r, active: false } : r));
+    const { service } = buildState({}, rows);
+    expect((await service.getStatusReasons('suspend')).SUSPEND.map((r) => r.code)).not.toContain('PENDING_DOCUMENTS');
+  });
+
+  it('a code switched off in the table is refused, with no deployment', async () => {
+    const rows = SEEDED.map((r) => (r.action === 'SUSPEND' && r.code === 'PENDING_DOCUMENTS' ? { ...r, active: false } : r));
+    const { service } = buildState({}, rows);
+    await expect(service.suspendCredential('c1', { reasonCode: 'PENDING_DOCUMENTS' })).rejects.toThrow(BadRequestException);
+    await expect(service.suspendCredential('c1', { reasonCode: 'HOLDER_REQUEST' })).resolves.toMatchObject({ status: 'SUSPENDED' });
+  });
+
+  it('a code added to the table is accepted, with no deployment', async () => {
+    const rows = [...SEEDED, { action: 'SUSPEND', code: 'AUDIT_HOLD', label: 'Audit hold', description: null, active: true, sortOrder: 90 }];
+    const { service } = buildState({}, rows);
+    await expect(service.suspendCredential('c1', { reasonCode: 'AUDIT_HOLD' })).resolves.toMatchObject({ reasonCode: 'AUDIT_HOLD' });
+  });
+
+  it('with an empty table every code is refused', async () => {
+    const { service } = buildState({}, []);
+    await expect(service.suspendCredential('c1', { reasonCode: 'OTHER' })).rejects.toThrow(BadRequestException);
+  });
+});
+
+describe('reason codes and note', () => {
+  it.each(Object.entries(REASON_CODES).flatMap(([action, codes]) => codes.map((c) => [action, c])))(
+    '%s accepts %s',
+    async (action: any, code: any) => {
+      const { service } = buildState({ status: action === 'REINSTATE' ? 'SUSPENDED' : 'ISSUED' });
+      const call = { REVOKE: 'revokeCredential', SUSPEND: 'suspendCredential', REINSTATE: 'reinstateCredential' }[action as string];
+      if (action === 'REVOKE') jest.spyOn(service as any, 'revokeWithPrevious').mockResolvedValue({ credential: { status: 'REVOKED' }, previousStatus: 'ISSUED' });
+      const res = await (service as any)[call]('c1', { reasonCode: code });
+      expect(res).toMatchObject({ action, reasonCode: code, note: null });
+    }
+  );
+
+  it.each([
+    ['suspendCredential', 'FRAUD'],
+    ['reinstateCredential', 'UNDER_INVESTIGATION'],
+    ['revokeCredential', 'ADMINISTRATIVE_HOLD'],
+  ])('%s refuses %s, a code that belongs to another action', async (method, code) => {
+    const { service } = buildState();
+    await expect((service as any)[method]('c1', { reasonCode: code })).rejects.toThrow(BadRequestException);
+  });
+
+  it('the note is optional, trimmed, and an empty note is stored as null', async () => {
+    const { service, tx } = buildState();
+    await service.suspendCredential('c1', { reasonCode: 'OTHER', note: '   needs a closer look   ' });
+    expect(tx.credentialStatusEvents.create.mock.calls[0][0].data).toMatchObject({ reasonCode: 'OTHER', note: 'needs a closer look' });
+    const again = buildState();
+    await again.service.suspendCredential('c1', { reasonCode: 'OTHER', note: '    ' });
+    expect(again.tx.credentialStatusEvents.create.mock.calls[0][0].data.note).toBeNull();
+  });
+
+  it('exactly 500 characters of note are accepted', async () => {
+    const { service } = buildState();
+    await expect(service.suspendCredential('c1', { reasonCode: 'OTHER', note: 'n'.repeat(500) })).resolves.toMatchObject({ status: 'SUSPENDED' });
+  });
+
+  it('the code is trimmed before it is checked', async () => {
+    const { service } = buildState();
+    await expect(service.suspendCredential('c1', { reasonCode: '  HOLDER_REQUEST  ' })).resolves.toMatchObject({ reasonCode: 'HOLDER_REQUEST' });
   });
 });
 
@@ -152,7 +257,7 @@ describe('CredentialsService.revokeCredential', () => {
     await expect(service.revokeCredential('c1', {})).rejects.toThrow(BadRequestException);
     expect(spy).not.toHaveBeenCalled();
     const res = await service.revokeCredential('c1', WHO);
-    expect(spy).toHaveBeenCalledWith('c1', WHO.actor, WHO.reason);
+    expect(spy).toHaveBeenCalledWith('c1', WHO.reasonCode, WHO.note);
     expect(res).toMatchObject({ id: 'c1', status: 'REVOKED', previousStatus: 'SUSPENDED', action: 'REVOKE', ...WHO });
   });
 });

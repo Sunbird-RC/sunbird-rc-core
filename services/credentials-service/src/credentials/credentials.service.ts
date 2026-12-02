@@ -35,13 +35,13 @@ import { SignResult } from './utils/credential-format.service';
 import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { resolveSelfContainedDidToJwk } from './utils/self-contained-did.util';
 import { verifyJsonWebSignature2020 } from './utils/jws2020.util';
+import { LEGACY_DELETE_REASON, NOTE_MAX_LENGTH, STATUS_ACTIONS, StatusAction } from './status-reasons';
 
 // Reasons that mean the issuer never promised a checkable status.
 const VC_V1 = 'https://www.w3.org/2018/credentials/v1';
 const VC_V2 = 'https://www.w3.org/ns/credentials/v2';
 const NOTHING_PROMISED = ['NO_STATUS_ENTRY', 'UNSUPPORTED_FORMAT'];
 
-export const LEGACY_DELETE_ACTOR = 'legacy-delete';
 
 @Injectable()
 export class CredentialsService {
@@ -864,12 +864,12 @@ export class CredentialsService {
   // Revocation is permanent and works from any state, including SUSPENDED.
   // Revoking an already revoked credential succeeds and changes nothing (no
   // new history entry), through /revoke and DELETE alike.
-  // The old DELETE route sends no actor, so its history entries say 'legacy-delete'.
-  async deleteCredential(id: string, actor: string = LEGACY_DELETE_ACTOR, reason?: string) {
-    return (await this.revokeWithPrevious(id, actor, reason)).credential;
+  // The old DELETE route sends no reason, so its history entries say 'UNSPECIFIED'.
+  async deleteCredential(id: string) {
+    return (await this.revokeWithPrevious(id, LEGACY_DELETE_REASON, null)).credential;
   }
 
-  private async revokeWithPrevious(id: string, actor: string, reason?: string) {
+  private async revokeWithPrevious(id: string, reasonCode: string, note: string | null) {
     try {
       const before = await this.prisma.verifiableCredentials.findUnique({
         where: { id },
@@ -897,8 +897,8 @@ export class CredentialsService {
                   action: 'REVOKE',
                   fromStatus: before.status,
                   toStatus: VCStatus.REVOKED,
-                  actor,
-                  reason: reason ?? null,
+                  reasonCode,
+                  note,
                 },
               }),
             ]
@@ -923,28 +923,53 @@ export class CredentialsService {
     }
   }
 
-  // actor and reason are required so every change in the history says who and why
-  private requireWho(body: { actor?: string; reason?: string } | undefined) {
-    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null);
-    const actor = text(body?.actor, 256);
-    const reason = text(body?.reason, 1000);
-    if (!actor || !reason) {
-      throw new BadRequestException('actor and reason are required (non-empty text; reason up to 1000 characters)');
+  // The reasons a caller may give for an action: the active rows of the
+  // StatusReasons table, in their display order.
+  async getStatusReasons(action?: string) {
+    const wanted = action === undefined || action === '' ? undefined : action.toUpperCase();
+    if (wanted !== undefined && !(STATUS_ACTIONS as readonly string[]).includes(wanted)) {
+      throw new BadRequestException(`action must be one of: ${STATUS_ACTIONS.map((a) => a.toLowerCase()).join(', ')}`);
     }
-    return { actor, reason };
+    const rows = await this.prisma.statusReasons.findMany({
+      where: { active: true, ...(wanted ? { action: wanted } : {}) },
+      orderBy: [{ action: 'asc' }, { sortOrder: 'asc' }, { code: 'asc' }],
+    });
+    const out: Record<string, { code: string; label: string; description: string | null }[]> = {};
+    for (const a of wanted ? [wanted] : STATUS_ACTIONS) out[a] = [];
+    for (const r of rows) out[r.action]?.push({ code: r.code, label: r.label, description: r.description });
+    return out;
   }
 
-  async revokeCredential(id: string, body: { actor?: string; reason?: string }) {
-    const { actor, reason } = this.requireWho(body);
-    const { credential, previousStatus } = await this.revokeWithPrevious(id, actor, reason);
-    return { id, status: credential.status, previousStatus, action: 'REVOKE', actor, reason };
+  // A reason code that is active for the action is required, so every change in
+  // the history says why in a form that can be counted. The note is optional
+  // free text for detail ("OTHER" has nowhere else to say what the reason was).
+  private async requireReason(action: StatusAction, body: { reasonCode?: unknown; note?: unknown } | undefined) {
+    const allowed = (await this.getStatusReasons(action))[action].map((r) => r.code);
+    const reasonCode = typeof body?.reasonCode === 'string' ? body.reasonCode.trim() : '';
+    if (!allowed.includes(reasonCode)) {
+      throw new BadRequestException(`reasonCode is required for ${action.toLowerCase()}; one of: ${allowed.join(', ')}`);
+    }
+    let note: string | null = null;
+    if (body?.note !== undefined && body.note !== null) {
+      if (typeof body.note !== 'string' || body.note.length > NOTE_MAX_LENGTH) {
+        throw new BadRequestException(`note must be text of up to ${NOTE_MAX_LENGTH} characters`);
+      }
+      note = body.note.trim() || null;
+    }
+    return { reasonCode, note };
   }
 
-  async suspendCredential(id: string, body: { actor?: string; reason?: string }) {
+  async revokeCredential(id: string, body: { reasonCode?: unknown; note?: unknown }) {
+    const { reasonCode, note } = await this.requireReason('REVOKE', body);
+    const { credential, previousStatus } = await this.revokeWithPrevious(id, reasonCode, note);
+    return { id, status: credential.status, previousStatus, action: 'REVOKE', reasonCode, note };
+  }
+
+  async suspendCredential(id: string, body: { reasonCode?: unknown; note?: unknown }) {
     return this.changeSuspension(id, 'SUSPEND', body);
   }
 
-  async reinstateCredential(id: string, body: { actor?: string; reason?: string }) {
+  async reinstateCredential(id: string, body: { reasonCode?: unknown; note?: unknown }) {
     return this.changeSuspension(id, 'REINSTATE', body);
   }
 
@@ -954,8 +979,8 @@ export class CredentialsService {
   // state change only applies if the credential is still in the state we
   // checked, so two requests racing cannot both succeed. The suspension list
   // catches up right after, and through the sync worker if that fails.
-  private async changeSuspension(id: string, action: 'SUSPEND' | 'REINSTATE', body: { actor?: string; reason?: string }) {
-    const { actor, reason } = this.requireWho(body);
+  private async changeSuspension(id: string, action: 'SUSPEND' | 'REINSTATE', body: { reasonCode?: unknown; note?: unknown }) {
+    const { reasonCode, note } = await this.requireReason(action, body);
     const from = action === 'SUSPEND' ? VCStatus.ISSUED : VCStatus.SUSPENDED;
     const to = action === 'SUSPEND' ? VCStatus.SUSPENDED : VCStatus.ISSUED;
 
@@ -986,7 +1011,7 @@ export class CredentialsService {
           throw new ConflictException('The credential changed while this request was running; check its status and try again.');
         }
         await tx.credentialStatusEvents.create({
-          data: { credentialId: id, action, fromStatus: from, toStatus: to, actor, reason },
+          data: { credentialId: id, action, fromStatus: from, toStatus: to, reasonCode, note },
         });
       });
     } catch (err) {
@@ -1002,7 +1027,7 @@ export class CredentialsService {
         this.logger.error('Error updating suspension list; worker will retry', err);
       }
     }
-    return { id, status: to, previousStatus: from, action, actor, reason };
+    return { id, status: to, previousStatus: from, action, reasonCode, note };
   }
 
   async getStatusHistory(id: string) {

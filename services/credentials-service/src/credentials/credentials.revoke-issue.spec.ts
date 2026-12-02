@@ -61,17 +61,17 @@ describe('CredentialsService.deleteCredential', () => {
     expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
   });
 
-  it('writes who revoked and why to the status history', async () => {
+  it('the old DELETE route writes the revocation to the status history with reason UNSPECIFIED', async () => {
     const { service, prisma } = build();
-    await service.deleteCredential('c1', 'admin@issuer', 'issued by mistake');
+    await service.deleteCredential('c1');
     expect(prisma.credentialStatusEvents.create).toHaveBeenCalledWith({
       data: {
         credentialId: 'c1',
         action: 'REVOKE',
         fromStatus: 'ISSUED',
         toStatus: 'REVOKED',
-        actor: 'admin@issuer',
-        reason: 'issued by mistake',
+        reasonCode: 'UNSPECIFIED',
+        note: null,
       },
     });
   });
@@ -83,7 +83,7 @@ describe('CredentialsService.deleteCredential', () => {
     expect(prisma.credentialStatusEvents.create.mock.calls[0][0].data).toMatchObject({
       fromStatus: 'SUSPENDED',
       toStatus: 'REVOKED',
-      actor: 'legacy-delete',
+      reasonCode: 'UNSPECIFIED',
     });
   });
 
