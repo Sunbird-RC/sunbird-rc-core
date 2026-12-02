@@ -14,6 +14,7 @@ Known gaps and accepted exceptions are in [EXCEPTIONS.md](EXCEPTIONS.md).
 | Integration tests (Postgres + Vault + identity-service): identity-service, credential-schema, credentials-service | `ci.yml` `node-integration` (`make -C services/<svc> test`) | same | PR, release |
 | Dependency vulnerability scan (Trivy, `services/`) | `ci.yml` `dependency-scan` | same | No (report only, including CVEs accepted in `.trivyignore`; results in the Security tab and as an artifact; warns 30 days before a `.trivyignore` entry expires) |
 | CodeQL (Java, JavaScript) | `.github/workflows/codeql-analysis.yml` | PR/push, weekly | No |
+| OIDF OID4VCI 1.0 issuer metadata test (the V2 services built from the commit) | `.github/workflows/conformance.yml` (`scripts/conformance/run-oid4vci.sh`) | PRs to `main`, `v*`, `release-*` touching any of the four V2 services or `scripts/conformance/` | No (report only, see [OIDF conformance](#oidf-conformance)) |
 | Image vulnerability scan of every published image (Trivy, fixable CRITICAL) | `manual.yml` → `make scan-images` | release | Release |
 
 `manual.yml` (Build and Publish) runs `maven.yml` and `ci.yml` first. It builds images only if
@@ -54,12 +55,38 @@ make build scan-images      # build every image, then scan it (needs trivy)
 | W3C VC Data Model 2.0 test suite | Not integrated | SBCOSS-1209 (VCDM 2.0), plus a VC-API adapter so the suite can call RC |
 | W3C Data Integrity EdDSA / ECDSA cryptosuite suites | Not integrated | SBCOSS-1209 |
 | W3C Bitstring Status List suite | Not integrated | Bitstring Status List is implemented. The suite covers issue/verify only; revocation negatives must be RC's own tests |
-| OIDF OpenID4VCI conformance | Not integrated | SBCOSS-1208 (Authorization Code + PKCE, `tx_code`) |
-| OIDF OpenID4VP conformance | Not integrated | Planned for the next PR; RC first has to trust the suite's test issuer keys |
+| OIDF OpenID4VCI conformance | Metadata test integrated, report only (`conformance.yml`). Flow tests not run | The flow tests need DPoP and client authentication (`private_key_jwt`, mTLS or attestation), which aren't ticketed yet, and `tx_code` (SBCOSS-1208). Authorization Code + PKCE works only through an external OIDC provider, which the test stack doesn't include. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
+| OIDF OpenID4VP conformance | Not integrated | RC verifies SD-JWT issuers only through a DID in `kid`; the suite's test wallet signs with an `x5c` certificate chain. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
 | SD-JWT reference vectors (RFC 9901) | Not integrated | No blocker; next step |
 
 When a suite is integrated it is added to the table above with the job that runs it.
 Until the feature it tests lands, it runs as report-only.
+
+### OIDF conformance
+
+`scripts/conformance/run-oid4vci.sh` runs the OpenID Foundation suite's OID4VCI 1.0 issuer
+metadata test. It builds identity-service, credential-schema, credentials-service and
+oid4vc-service from the checkout, starts them with the suite (release `v5.3.5`, pinned by tag
+and image digest) using `scripts/conformance/docker-compose.yml`, creates a test issuer DID and
+an SD-JWT schema, runs the test, then removes the stack.
+
+```sh
+scripts/conformance/run-oid4vci.sh                                          # build and test this checkout
+ISSUER_URL=https://sandbox-rc.sunbird.org scripts/conformance/run-oid4vci.sh   # test a deployment (GET requests only)
+```
+
+- Exit code 0 means the failures and warnings match
+  `scripts/conformance/oid4vci-expected-failures.json` exactly. A new failure or warning fails the
+  run, and so does a listed one that no longer happens: remove its entry when it's fixed.
+- `ISSUER_URL` mode doesn't use the expected-failures file, so every failure is reported.
+- Results (the suite's exported logs) go to `RESULTS_DIR`. In CI they're uploaded as the
+  `oidf-oid4vci-results` artifact. `KEEP_STACK=true` leaves the containers running.
+- Needs ports 8443, 8444, 13332, 13333 and 13400 free. On Apple Silicon, set
+  `DOCKER_DEFAULT_PLATFORM=linux/amd64`.
+- Only the metadata test runs. The suite's flow tests need features RC doesn't have yet;
+  see [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance).
+- This is not OpenID certification. Certification needs the HAIP test plans to pass in full on
+  the OIDF-hosted suite. Describe results as "tested against the OIDF conformance suite".
 
 ## Regression tests for fixed defects
 
