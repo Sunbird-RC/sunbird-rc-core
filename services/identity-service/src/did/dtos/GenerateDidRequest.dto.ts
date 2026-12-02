@@ -60,12 +60,6 @@ export class GenerateDidDTO {
     description: 'Set false for identifier-only DIDs (credential ids, status lists, schemas) that never sign anything. No key pair is generated or stored.',
   })
   withKey?: boolean;
-
-  @ApiProperty({
-    required: false,
-    description: 'Authority that owns the signing key. Ignored when the caller token carries an authority claim.',
-  })
-  authority?: string;
 }
 
 export class GenerateDidRequestDTO {

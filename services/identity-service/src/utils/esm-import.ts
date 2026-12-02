@@ -7,6 +7,7 @@ export function importOnce<T = any>(specifier: string): Promise<T> {
   if (!loaded.has(specifier)) {
     const next = queue.then(() => import(specifier));
     queue = next.catch(() => undefined);
+    next.catch(() => loaded.delete(specifier)); // a failed load is retried on the next call
     loaded.set(specifier, next);
   }
   return loaded.get(specifier);

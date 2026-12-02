@@ -8,7 +8,7 @@ import { createPrismaServiceOrMock } from '../../utils/test-infra.util';
 import { createTestSigning } from '../testing/test-signing.util';
 import { describeKeyProviderContract, verifyWithJwk } from '../testing/key-provider.contract';
 import { publicJwkFromVerificationMethod } from '../verification-method';
-import { KvStore, VaultKvProvider } from './vault-kv.provider';
+import { KvStore, VaultKvProvider, VaultKvStore } from './vault-kv.provider';
 
 class MemoryKvStore implements KvStore {
   readonly secrets = new Map<string, Record<string, any>>();
@@ -45,6 +45,16 @@ async function v21Did(store: MemoryKvStore, did: string, with2018 = true) {
 }
 
 describeKeyProviderContract('vault-kv (in-memory KV)', async () => new VaultKvProvider(new MemoryKvStore()));
+
+describe('VaultKvStore', () => {
+  // Nothing listens on this address: a request would fail, so null means no request was made.
+  const store = new VaultKvStore({ baseUrl: 'http://127.0.0.1:1', token: 't' });
+
+  it.each(['../other', 'did:rcw:a/b', 'did:rcw:a?x', '..'])('never sends a request for the unsafe name %s', async (name) => {
+    expect(await store.read(name)).toBeNull();
+    await expect(store.write(name, {})).rejects.toThrow('Invalid Vault KV secret name');
+  });
+});
 
 describe('VaultKvProvider with keys stored by v2.1', () => {
   const data = new TextEncoder().encode('payload');
@@ -122,6 +132,15 @@ describe('KEY_PROVIDER=vault-kv end to end (registry, JSON-LD, JWT)', () => {
     ]);
     const audit = await prisma.signingAuditLog.findMany({ where: { did } });
     expect(audit.map((a: any) => [a.purpose, a.outcome]).sort()).toEqual([['jwt', 'SIGNED'], ['ldp_vc', 'SIGNED']]);
+  });
+
+  it('reports a failure to register a v2.1 key instead of treating the DID as unmigrated', async () => {
+    const did = `did:rcw:v21-dbdown-${Date.now()}`;
+    const { doc } = await v21Did(store, did, false);
+    await prisma.identity.create({ data: { id: did, didDoc: JSON.stringify(doc) } });
+    jest.spyOn(t.registry, 'register').mockRejectedValueOnce(new Error('db down'));
+    await expect(vc.sign(did, payload)).rejects.toThrow('db down');
+    jest.restoreAllMocks();
   });
 
   it('creates new DIDs with keys stored in Vault KV', async () => {

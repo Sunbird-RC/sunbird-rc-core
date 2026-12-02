@@ -152,8 +152,25 @@ describe('JwtSignerService', () => {
       await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519', authority: 'moe' });
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
       prisma.identity.update.mockResolvedValue({});
-      const { kid } = await service.ensureES256Key(signerDID, { authority: 'agri' });
+      const { kid } = await service.ensureES256Key(signerDID, { authority: 'moe' });
       expect((await t.registry.findById(kid)).authority).toBe('moe');
+    });
+
+    it('refuses a caller from another authority before adding a key to the DID', async () => {
+      await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519', authority: 'moe' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      const createSpy = jest.spyOn(t.provider, 'createKey');
+      await expect(service.ensureES256Key(signerDID, { authority: 'agri' })).rejects.toThrow('not authorised');
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(prisma.identity.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps the JWT key without an authority when the DID\'s keys have none', async () => {
+      await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      prisma.identity.update.mockResolvedValue({});
+      const { kid } = await service.ensureES256Key(signerDID, { authority: 'agri' });
+      expect((await t.registry.findById(kid)).authority).toBeNull();
     });
   });
 
@@ -452,12 +469,24 @@ describe('JwtSignerService', () => {
       expect((await service.getJwks()).keys).toEqual([{ ...keyVm.publicKeyJwk, kid: keyVm.id }]);
     });
 
-    it('leaves out a #key-0 whose signing key is no longer active', async () => {
+    it('leaves out a revoked #key-0', async () => {
       const keyVm = { id: `${signerDID}#key-0`, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x5', y: 'y5' } };
       await t.registry.register({ id: keyVm.id, did: signerDID, provider: 'in-memory', keyRef: 'ref-key-0', algorithm: 'P-256' });
       await t.registry.setStatus(keyVm.id, 'REVOKED');
       prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([keyVm])) }]);
       expect((await service.getJwks()).keys).toEqual([]);
+    });
+
+    it('leaves out a revoked JWT key and keeps a retired one', async () => {
+      const revokedVm = { id: `${signerDID}#jwt-key-1`, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x6', y: 'y6' } };
+      const retiredVm = { id: `${signerDID}#jwt-key-2`, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x7', y: 'y7' } };
+      for (const vm of [revokedVm, retiredVm]) {
+        await t.registry.register({ id: vm.id, did: signerDID, provider: 'in-memory', keyRef: `ref-${vm.id}`, algorithm: 'P-256' });
+      }
+      await t.registry.setStatus(revokedVm.id, 'REVOKED');
+      await t.registry.setStatus(retiredVm.id, 'RETIRED');
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([revokedVm, retiredVm])) }]);
+      expect((await service.getJwks()).keys).toEqual([{ ...retiredVm.publicKeyJwk, kid: retiredVm.id }]);
     });
 
     it('keeps every JWT key (#jwt-key-N) in the JWKS', async () => {

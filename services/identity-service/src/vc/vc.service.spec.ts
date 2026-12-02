@@ -170,6 +170,13 @@ describe('VcService', () => {
       expect(await service.verify(p256Doc.id, signed)).toBe(false);
     });
 
+    it('rejects a Data Integrity proof whose key is not one of the signer DID\'s keys', async () => {
+      const signed: any = await service.sign(didDoc.id, signPayload);
+      const getSuite = jest.spyOn(service, 'getSuite');
+      expect(await service.verify(p256Doc.id, signed)).toBe(false);
+      expect(getSuite).not.toHaveBeenCalled();
+    });
+
     it('refuses JSON-LD signing for a DID with no signing key', async () => {
       const keyless = await didService.generateDID({ alsoKnownAs: [], services: [], method: 'test', withKey: false });
       await expect(service.sign(keyless.id, signPayload)).rejects.toThrow(BadRequestException);

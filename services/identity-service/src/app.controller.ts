@@ -14,7 +14,7 @@ export class AppController {
   @Get('/health')
   @HealthCheck()
   public async checkHealth() {
-    const usesVault = (process.env.KEY_PROVIDER || 'vault-transit').trim() === 'vault-transit';
+    const usesVault = ['vault-transit', 'vault-kv'].includes((process.env.KEY_PROVIDER || 'vault-transit').trim());
     return this.healthCheckService.check([
       async () => this.prismaIndicator.isHealthy('db'),
       ...(usesVault ? [async () => this.vaultIndicator.isHealthy('vault')] : []),

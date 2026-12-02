@@ -64,7 +64,7 @@ export class JwtSignerService {
       (vm: any) => vm?.publicKeyJwk?.crv === 'P-256',
     );
     if (legacy) {
-      throw new InternalServerErrorException(
+      throw new BadRequestException(
         `P-256 key '${legacy.id}' exists on the DID but not in the key registry; it must be migrated to the key provider before it can sign`,
       );
     }
@@ -73,8 +73,12 @@ export class JwtSignerService {
 
   private async generateES256Key(signerDID: string, didDoc: any, ctx: SignContext) {
     const kid = `${signerDID}#jwt-key-1`;
+    // The JWT key joins the DID's existing keys: only a caller allowed to sign with them may add it, and it takes
+    // their authority (none stays none).
     const existing = await this.registry.listByDid(signerDID);
-    const authority = existing[0]?.authority ?? ctx.authority;
+    const owner = existing.find((k) => k.status === 'ACTIVE') ?? existing[0];
+    if (owner) await this.signing.assertCanSign(owner.id, 'jwt', ctx);
+    const authority = owner ? owner.authority : ctx.authority;
     let jwk: jose.JWK;
     try {
       jwk = await this.signing.createKey({ keyId: kid, did: signerDID, algorithm: 'P-256', authority });
@@ -331,10 +335,13 @@ export class JwtSignerService {
 
   // --- JWKS ----------------------------------------------------------------
 
-  // Public JWKs of the keys that sign JWTs: every '#jwt-key-N' and each DID's active P-256 key, which is
+  // Public JWKs of the keys that sign JWTs: every '#jwt-key-N' and each DID's P-256 key, which is
   // '#key-0' for P-256 issuers (e.g. on Azure Key Vault, where no '#jwt-key-1' is ever created).
+  // Revoked keys are left out so tokens they signed stop verifying; retired keys stay for tokens already issued.
   async getJwks(): Promise<{ keys: jose.JWK[] }> {
-    const jwtSigningKeys = new Set((await this.registry.listActive('P-256')).map((k) => k.id));
+    const p256Keys = await this.registry.listByAlgorithm('P-256');
+    const revoked = new Set(p256Keys.filter((k) => k.status === 'REVOKED').map((k) => k.id));
+    const jwtSigningKeys = new Set(p256Keys.filter((k) => k.status !== 'REVOKED').map((k) => k.id));
     let identities: Identity[] = [];
     try {
       identities = await this.prisma.identity.findMany({
@@ -355,8 +362,9 @@ export class JwtSignerService {
       }
       for (const vm of didDoc?.verificationMethod || []) {
         // Only keys that sign JWTs belong in a JWKS meant for JWS verification; other keys with a
-        // publicKeyJwk (e.g. an unregistered or revoked '#key-0') are left out.
-        if (vm?.publicKeyJwk && typeof vm.id === 'string' && (/#jwt-key-\d+$/.test(vm.id) || jwtSigningKeys.has(vm.id))) {
+        // publicKeyJwk (e.g. an unregistered '#key-0') are left out.
+        if (!vm?.publicKeyJwk || typeof vm.id !== 'string' || revoked.has(vm.id)) continue;
+        if (/#jwt-key-\d+$/.test(vm.id) || jwtSigningKeys.has(vm.id)) {
           keys.push({ ...vm.publicKeyJwk, kid: vm.publicKeyJwk.kid || vm.id });
         }
       }

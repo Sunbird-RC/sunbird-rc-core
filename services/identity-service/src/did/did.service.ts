@@ -136,7 +136,7 @@ export class DidService {
       if (!isSupportedVmType(vmType)) throw new NotFoundException(`Verification Key '${vmType}' not found`);
       keyId = `${didUri}#key-0`;
       const jwk = await this.signing.createKey({
-        keyId, did: didUri, algorithm: algorithmForVmType(vmType), authority: ctx.authority ?? doc?.authority,
+        keyId, did: didUri, algorithm: algorithmForVmType(vmType), authority: ctx.authority,
       });
       verificationMethod = buildVerificationMethod(keyId, didUri, vmType, jwk);
     }

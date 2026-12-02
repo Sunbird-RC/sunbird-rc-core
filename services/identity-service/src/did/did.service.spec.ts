@@ -162,11 +162,9 @@ describe('DidService', () => {
     expect((await t.registry.findById(`${result.id}#key-0`)).algorithm).toBe('P-256');
   });
 
-  it('records the caller authority on the key (token claim wins over the request body)', async () => {
-    const fromToken = await service.generateDID({ ...doc, authority: 'agri' }, { authority: 'moe' });
-    expect((await t.registry.findById(`${fromToken.id}#key-0`)).authority).toBe('moe');
-    const fromBody = await service.generateDID({ ...doc, authority: 'agri' });
-    expect((await t.registry.findById(`${fromBody.id}#key-0`)).authority).toBe('agri');
+  it('records the caller token authority on the key', async () => {
+    const result = await service.generateDID(doc, { authority: 'moe' });
+    expect((await t.registry.findById(`${result.id}#key-0`)).authority).toBe('moe');
   });
 
   it('resolve a DID', async () => {

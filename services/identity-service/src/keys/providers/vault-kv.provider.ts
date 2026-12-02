@@ -16,6 +16,9 @@ export interface KvStore {
   write(name: string, data: Record<string, any>): Promise<void>;
 }
 
+// Secret names come from DIDs and key refs; reject anything that would address another Vault path.
+const UNSAFE_NAME = /[/\\?#]|^\.\.?$/;
+
 export class VaultKvStore implements KvStore {
   private readonly http: AxiosInstance;
 
@@ -29,6 +32,7 @@ export class VaultKvStore implements KvStore {
   }
 
   async read(name: string) {
+    if (UNSAFE_NAME.test(name)) return null;
     try {
       const { data } = await this.http.get(`/${name}`);
       return data?.data?.data ?? null;
@@ -39,6 +43,7 @@ export class VaultKvStore implements KvStore {
   }
 
   async write(name: string, data: Record<string, any>) {
+    if (UNSAFE_NAME.test(name)) throw new Error(`Invalid Vault KV secret name '${name}'`);
     try {
       await this.http.post(`/${name}`, { data });
     } catch (err: any) {

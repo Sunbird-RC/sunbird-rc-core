@@ -135,9 +135,15 @@ export default class VcService {
     }
 
     try {
-      const verificationMethod =
-        (didDocument.verificationMethod || []).find((vm: any) => vm.id === signedDoc?.proof?.verificationMethod)
-        ?? didDocument.verificationMethod[0];
+      const verificationMethods = didDocument.verificationMethod || [];
+      const named = verificationMethods.find((vm: any) => vm.id === signedDoc?.proof?.verificationMethod);
+      // A DataIntegrityProof suite trusts whatever key the proof names, so that key must be one of the signer DID's.
+      // The older suites are built from this key and reject proofs naming any other.
+      const verificationMethod = signedDoc?.proof?.type === 'DataIntegrityProof' ? named : named ?? verificationMethods[0];
+      if (!verificationMethod) {
+        Logger.warn(`Proof key '${signedDoc?.proof?.verificationMethod}' is not a verification method of ${signerDID}`);
+        return false;
+      }
       const suite = await this.getSuite(verificationMethod, signedDoc?.proof?.type, signedDoc?.proof?.cryptosuite);
       const signatures = verificationMethod.type === "RsaVerificationKey2018" ? jsigs2: jsigs;
       const results = await signatures.verify(signedDoc, {

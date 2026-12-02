@@ -49,17 +49,18 @@ export class KeyRegistryService {
       if (known.has(key.id)) continue;
       try {
         await this.register({ id: key.id, did, provider: this.provider.name, keyRef: key.keyRef, algorithm: key.algorithm });
-        added = true;
-      } catch {
-        added = true; // registered concurrently by another request
+        Logger.log(`Registered existing key ${key.id} (${key.algorithm}) held by '${this.provider.name}'`, 'KeyRegistry');
+      } catch (err) {
+        // Another request registering the same key first is fine; any other failure is not.
+        if (!(await this.prisma.signingKey.findUnique({ where: { id: key.id } }))) throw err;
       }
-      Logger.log(`Registered existing key ${key.id} (${key.algorithm}) held by '${this.provider.name}'`, 'KeyRegistry');
+      added = true;
     }
     return added;
   }
 
-  listActive(algorithm: KeyAlgorithm) {
-    return this.prisma.signingKey.findMany({ where: { algorithm, status: 'ACTIVE' } });
+  listByAlgorithm(algorithm: KeyAlgorithm) {
+    return this.prisma.signingKey.findMany({ where: { algorithm } });
   }
 
   listByDid(did: string) {

@@ -1,7 +1,8 @@
-import { ForbiddenException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { KeyAlreadyRegisteredError } from './signing.service';
 import { createPrismaServiceOrMock } from '../utils/test-infra.util';
 import { createTestSigning, settle } from './testing/test-signing.util';
+import { InMemoryKeyProvider } from './testing/in-memory-key-provider';
 import { verifyWithJwk } from './testing/key-provider.contract';
 import { signContextFrom } from './sign-context';
 
@@ -26,6 +27,13 @@ describe('SigningService', () => {
       outcome: 'SIGNED', purpose: 'ldp_vc', actor: 'alice', provider: 'in-memory',
       payloadSha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
     });
+  });
+
+  it('refuses with 400 a key algorithm the provider does not support (e.g. Ed25519 on Azure Key Vault)', async () => {
+    const p256Only = createTestSigning(prisma, new InMemoryKeyProvider(['P-256']));
+    await expect(p256Only.signing.createKey({ keyId: `${did}#ed-unsupported`, did, algorithm: 'Ed25519' }))
+      .rejects.toThrow(BadRequestException);
+    expect(await p256Only.registry.findById(`${did}#ed-unsupported`)).toBeNull();
   });
 
   it('refuses unknown keys', async () => {

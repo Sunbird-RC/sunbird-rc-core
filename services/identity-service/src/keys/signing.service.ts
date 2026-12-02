@@ -1,5 +1,5 @@
 import {
-  ConflictException, ForbiddenException, Inject, Injectable, InternalServerErrorException, Logger, NotFoundException,
+  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, InternalServerErrorException, Logger, NotFoundException,
 } from '@nestjs/common';
 import type { JWK } from 'jose';
 import { PrismaService } from '../utils/prisma.service';
@@ -31,6 +31,9 @@ export class SigningService {
   }
 
   async createKey(p: { keyId: string; did: string; algorithm: KeyAlgorithm; authority?: string | null }): Promise<JWK> {
+    if (!(await this.provider.capabilities()).includes(p.algorithm)) {
+      throw new BadRequestException(`Key provider '${this.provider.name}' does not support ${p.algorithm} keys`);
+    }
     const keyRef = KeyRegistryService.buildKeyRef(p.authority);
     let jwk: JWK;
     try {
