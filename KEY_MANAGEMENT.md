@@ -72,7 +72,7 @@ On Azure, JSON-LD credentials are signed with the ECDSA cryptosuite (`ecdsa-rdfc
 KEY_PROVIDER=vault-kv
 VAULT_BASE_URL=http://vault:8200/v1
 VAULT_TOKEN=<token>                     # read and write on the KV path
-VAULT_KV_MOUNT=kv                       # optional
+VAULT_KV_MOUNT=kv                       # optional; replaces v2.1's VAULT_ROOT_PATH, so set the same value if you changed it
 VAULT_KV_PATH=rcw/identity/private_keys # optional; the v2.1 location
 ```
 
@@ -82,7 +82,7 @@ Private keys are read from KV and used inside identity-service, so this provider
 
 ## 5. Custom provider
 
-Set `KEY_PROVIDER=custom` and `KEY_PROVIDER_MODULE=/absolute/path/provider.js`. The module exports `createProvider(env)` returning the interface in `services/identity-service/src/keys/key-provider.ts`. Test it with `services/identity-service/src/keys/testing/key-provider.contract.ts`.
+Set `KEY_PROVIDER=custom` and `KEY_PROVIDER_MODULE=/absolute/path/provider.js`, a path inside the identity-service container (on Docker Compose, mount the file into it). The module exports `createProvider(env)` returning the interface in `services/identity-service/src/keys/key-provider.ts`. Test it with `services/identity-service/src/keys/testing/key-provider.contract.ts`.
 
 ## 6. Check it works
 
@@ -95,5 +95,6 @@ Set `KEY_PROVIDER=custom` and `KEY_PROVIDER_MODULE=/absolute/path/provider.js`. 
 | `... is required` | Set the named variable |
 | `does not support: Ed25519` | Azure: `REQUIRED_KEY_ALGORITHMS=P-256` |
 | `Default key type ... is not supported` | Azure: `SIGNING_ALGORITHM=JsonWebSignature2020` |
-| `403` when creating a DID | Vault: token invalid, or Transit (KV for `vault-kv`) not enabled. Azure: role not assigned |
+| `Key creation failed`; log shows status `403` | Vault: token invalid. Azure: role not assigned |
+| `Key creation failed`; log shows status `404` | Vault: Transit (KV for `vault-kv`) not enabled; run `setup_vault.sh` or `enable-v2.sh` |
 | Fails after Vault restart | Unseal Vault |

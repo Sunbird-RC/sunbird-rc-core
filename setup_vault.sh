@@ -59,15 +59,20 @@ docker-compose -f "$COMPOSE_FILE" exec -T "$SERVICE_NAME" vault operator unseal 
 
 root_token=$(sed -n 's/Initial Root Token: \(.*\)/\1/p' keys.txt | tr -dc '[:print:]')
 
-if [[ $vault_status == *"Initialized     true"* ]]; then
-    echo "Vault is initialized already. Skipping secrets engine setup"
-else
+if [[ $vault_status != *"Initialized     true"* ]]; then
   sed -i "s/VAULT_TOKEN=.*/VAULT_TOKEN=$root_token/" ".env"
+fi
+
+# Enable the secrets engines that are not enabled yet, on fresh and existing (e.g. upgraded v2.1) installs alike.
+secrets=$(docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets list 2>&1)
+if [[ $secrets != *$'\n'"transit/"* ]]; then
   docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable transit
-  # KEY_PROVIDER=vault-kv keeps signing keys in the KV v2 engine instead of Transit.
-  key_provider="${KEY_PROVIDER:-$(sed -n 's/^KEY_PROVIDER=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
-  if [[ "$key_provider" == "vault-kv" ]]; then
-    kv_mount="${VAULT_KV_MOUNT:-$(sed -n 's/^VAULT_KV_MOUNT=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
+fi
+# KEY_PROVIDER=vault-kv keeps signing keys in the KV v2 engine instead of Transit.
+key_provider="${KEY_PROVIDER:-$(sed -n 's/^KEY_PROVIDER=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
+if [[ "$key_provider" == "vault-kv" ]]; then
+  kv_mount="${VAULT_KV_MOUNT:-$(sed -n 's/^VAULT_KV_MOUNT=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
+  if [[ $secrets != *$'\n'"${kv_mount:-kv}/"* ]]; then
     docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable -path="${kv_mount:-kv}" kv-v2
   fi
 fi

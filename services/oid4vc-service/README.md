@@ -356,7 +356,7 @@ redeploy.
 | `VAULT_ADDR` / `VAULT_API_ADDR` / `VAULT_ADDRESS` | Vault reachability |
 | `VAULT_TOKEN` | scoped policy token in production, not the root token |
 | `VAULT_BASE_URL` | e.g. `http://vault:8200/v1/` |
-| `VAULT_ROOT_PATH` | KV mount path, e.g. `kv` |
+| `KEY_PROVIDER` | where signing keys are held: `vault-transit` (default), `azure-keyvault`, `vault-kv`, `custom`; see `KEY_MANAGEMENT.md` |
 | `SIGNING_ALGORITHM` | e.g. `eddsa-rdfc-2022` — key type of new issuer DIDs (`eddsa-rdfc-2022`: Ed25519 `Multikey`; `JsonWebSignature2020`: P-256). The `ldp_vc` cryptosuite follows the key; ES256/EC keys for the other formats are generated per-DID on demand |
 | `ENABLE_AUTH` | enforced here via `src/auth/auth.guard.ts` |
 | `WEB_DID_BASE_URL` | only relevant if issuing `did:web` identifiers |
@@ -447,7 +447,6 @@ VAULT_ADDR=http://vault:8200
 VAULT_API_ADDR=http://vault:8200
 VAULT_ADDRESS=http://vault:8200
 VAULT_BASE_URL=http://vault:8200/v1/
-VAULT_ROOT_PATH=kv
 VAULT_TIMEOUT=5000
 VAULT_PROXY=false
 IDENTITY_BASE_URL=http://identity:3332
