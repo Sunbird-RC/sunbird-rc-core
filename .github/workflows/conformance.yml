@@ -1,10 +1,5 @@
-# OpenID Foundation conformance suite, OID4VCI 1.0 issuer metadata test, against
-# the V2 services built from this commit (scripts/conformance/run-oid4vci.sh).
-#
-# Report-only for now (continue-on-error): the flow tests need features RC doesn't
-# have yet, see docs/conformance/EXCEPTIONS.md. Known failures and warnings are
-# listed in scripts/conformance/oid4vci-expected-failures.json, so the job fails only
-# on a new failure or warning, or when a listed one stops happening.
+# OIDF OID4VCI issuer metadata test (scripts/conformance/run-oid4vci.sh). Report-only;
+# known failures are in scripts/conformance/oid4vci-expected-failures.json.
 
 name: OIDF conformance
 
