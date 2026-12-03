@@ -103,22 +103,23 @@ export class DcqlService {
       // claims: a query with no `claims` is asking for the whole credential, so
       // nothing a holder sends can exceed it.
       if (options.rejectUnrequestedDisclosures && requestedClaims.length && candidate.disclosedNames) {
-        // Compare on the FIRST path segment. A nested claim is disclosed as its
-        // top-level object, so a request for ["address","city"] is satisfied by
-        // disclosing `address` — matching the full dotted path would refuse a
-        // correct presentation.
-        const asked = new Set(
-          requestedClaims
-            .map((c: any) => (Array.isArray(c.path) ? c.path : []))
-            .map((path: string[]) =>
-              (candidate.format === 'jwt_vc_json' || candidate.format === 'ldp_vc') &&
-              path[0] === 'credentialSubject'
-                ? path[1]
-                : path[0],
-            )
-            .filter(Boolean),
+        // Compare dot-joined paths. A disclosure is asked for when it is the
+        // requested claim, lies inside it, or contains it: a request for
+        // ["address","city"] is satisfied by disclosing `address` whole or
+        // `address.city`, but not `address.zip`.
+        const asked = requestedClaims
+          .map((c: any) => (Array.isArray(c.path) ? c.path : []))
+          .map((path: string[]) =>
+            (candidate.format === 'jwt_vc_json' || candidate.format === 'ldp_vc') &&
+            path[0] === 'credentialSubject'
+              ? path.slice(1)
+              : path,
+          )
+          .filter((path: string[]) => path.length)
+          .map((path: string[]) => path.join('.'));
+        const surplus = candidate.disclosedNames.filter(
+          (name) => !asked.some((a: string) => a === name || name.startsWith(`${a}.`) || a.startsWith(`${name}.`)),
         );
-        const surplus = candidate.disclosedNames.filter((name) => !asked.has(name));
         if (surplus.length) {
           return {
             satisfied: false,

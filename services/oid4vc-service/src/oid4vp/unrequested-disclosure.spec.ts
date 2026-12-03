@@ -16,6 +16,7 @@ jest.mock('@auth0/mdl/lib/cbor', () => ({ cborEncode: jest.fn(), DataItem: {} })
   virtual: true,
 });
 
+import * as crypto from 'crypto';
 import { DcqlService } from './dcql.service';
 import { Oid4vpService } from './oid4vp.service';
 import { loadConfig } from '../config/configuration';
@@ -227,22 +228,24 @@ describe('rejecting disclosures the request did not ask for', () => {
     const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
     /** An SD-JWT+KB presentation, in the wire shape identity-service emits. */
-    const sdJwt = (disclosures: Array<[string, unknown]>) =>
-      [
+    const sdJwt = (disclosures: Array<[string, unknown]>) => {
+      const encoded = disclosures.map(([name, value]) => b64(['salt', name, value]));
+      return [
         `${b64({ alg: 'ES256', typ: 'vc+sd-jwt' })}.${b64({
           iss: 'did:web:issuer.example:school',
           iat: 1756700000,
           sub: 'did:key:holder',
           vct: 'https://issuer.example/school/vct/school-record-credential',
           cnf: { jwk: {} },
-          _sd: [],
+          _sd: encoded.map((d) => crypto.createHash('sha256').update(d, 'ascii').digest().toString('base64url')),
           _sd_alg: 'sha-256',
         })}.signature`,
-        ...disclosures.map(([name, value]) => b64(['salt', name, value])),
+        ...encoded,
         // The trailing Key Binding JWT, which is not a disclosure and must not
         // be counted as one.
         `${b64({ alg: 'ES256', typ: 'kb+jwt' })}.${b64({ nonce: 'n', aud: 'a' })}.signature`,
       ].join('~');
+    };
 
     const extract = (presentation: string) => {
       const service: any = Object.create(Oid4vpService.prototype);
@@ -302,6 +305,89 @@ describe('rejecting disclosures the request did not ask for', () => {
       expect(result.satisfied).toBe(false);
       expect(result.reason).toContain('percentage');
       expect(result.reason).not.toContain('7250');
+    });
+  });
+
+  // Issuers other than RC hide claims inside objects and arrays (RFC 9901 Section 6).
+  describe('nested and array disclosures, driven by extractCredentials', () => {
+    const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const digest = (d: string) => crypto.createHash('sha256').update(d, 'ascii').digest().toString('base64url');
+    const city = b64(['s1', 'city', 'Pune']);
+    const zip = b64(['s2', 'zip', '411001']);
+    const inEl = b64(['s3', 'IN']);
+    const usEl = b64(['s4', 'US']);
+    const payload = {
+      iss: 'did:web:issuer.example',
+      vct: 'v',
+      address: { country: 'IN', _sd: [digest(city), digest(zip)] },
+      nationalities: [{ '...': digest(inEl) }, { '...': digest(usEl) }],
+      _sd_alg: 'sha-256',
+    };
+    const extract = (...disclosures: string[]) => {
+      const service: any = Object.create(Oid4vpService.prototype);
+      const presentation = [`${b64({ alg: 'ES256', typ: 'vc+sd-jwt' })}.${b64(payload)}.signature`, ...disclosures, ''].join('~');
+      const [parsed] = service.extractCredentials({ verifiableCredential: [presentation] });
+      return { types: parsed.types, vct: parsed.vct, format: 'vc+sd-jwt', claims: parsed.claims, disclosedNames: parsed.disclosedNames };
+    };
+    const query = (...paths: Array<Array<string | number>>) => ({
+      credentials: [{ id: 'c', format: 'vc+sd-jwt', meta: { vct_values: ['v'] }, claims: paths.map((path) => ({ path })) }],
+    });
+
+    it('rebuilds nested and array claims and drops undisclosed array elements', () => {
+      const parsed = extract(city, inEl);
+      expect(parsed.claims).toEqual({ iss: 'did:web:issuer.example', vct: 'v', address: { country: 'IN', city: 'Pune' }, nationalities: ['IN'] });
+      expect(parsed.disclosedNames).toEqual(['address.city', 'nationalities.0']);
+    });
+
+    it('follows each digest once, so repeated references cannot make the walk exponential', () => {
+      // Each level references the level below twice. Followed every time, 40 levels
+      // would mean about 2^40 steps; followed once, it is 40.
+      const chain: string[] = [];
+      let ref: string | undefined;
+      for (let i = 0; i < 40; i++) {
+        const d = b64([`r${i}`, ref ? [{ '...': ref }, { '...': ref }] : 'leaf']);
+        chain.push(d);
+        ref = digest(d);
+      }
+      const service: any = Object.create(Oid4vpService.prototype);
+      const started = Date.now();
+      const { disclosedNames } = service.revealSdJwtClaims({ list: [{ '...': ref }, { '...': ref }] }, chain);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(disclosedNames).toHaveLength(40);
+    });
+
+    it('lists disclosed paths in the order the holder sent them', () => {
+      expect(extract(inEl, city).disclosedNames).toEqual(['nationalities.0', 'address.city']);
+    });
+
+    it('matches a request for a claim inside an object', () => {
+      const result = dcql.evaluate(query(['address', 'city']), [extract(city)], { rejectUnrequestedDisclosures: true });
+      expect(result.satisfied).toBe(true);
+      expect(result.matched.c).toEqual({ 'address.city': 'Pune' });
+    });
+
+    it('refuses a sibling claim inside the same object that was not asked for', () => {
+      const result = dcql.evaluate(query(['address', 'city']), [extract(city, zip)], { rejectUnrequestedDisclosures: true });
+      expect(result.satisfied).toBe(false);
+      expect(result.reason).toMatch(/did not ask for: address\.zip$/);
+      expect(result.reason).not.toContain('411001');
+    });
+
+    it('accepts claims inside an object when the whole object was asked for', () => {
+      const result = dcql.evaluate(query(['address']), [extract(city, zip)], { rejectUnrequestedDisclosures: true });
+      expect(result.satisfied).toBe(true);
+    });
+
+    it('accepts array elements when the array was asked for', () => {
+      const result = dcql.evaluate(query(['nationalities']), [extract(inEl, usEl)], { rejectUnrequestedDisclosures: true });
+      expect(result.satisfied).toBe(true);
+      expect(result.matched.c).toEqual({ nationalities: ['IN', 'US'] });
+    });
+
+    it('refuses an array element when only another claim was asked for', () => {
+      const result = dcql.evaluate(query(['address', 'city']), [extract(city, inEl)], { rejectUnrequestedDisclosures: true });
+      expect(result.satisfied).toBe(false);
+      expect(result.reason).toMatch(/did not ask for: nationalities\.0$/);
     });
   });
 });
