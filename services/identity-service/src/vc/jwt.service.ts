@@ -243,22 +243,23 @@ export class JwtSignerService {
         return { verified: false, error: `Issuer signature invalid: ${jwsResult.error}` };
       }
       const payload = jwsResult.payload;
-      const sdDigests: string[] = payload._sd || [];
 
-      const claims: Record<string, any> = { ...payload };
-      delete claims._sd;
-      delete claims._sd_alg;
-
+      const byDigest = new Map<string, string>();
       for (const disclosure of disclosures) {
         const digest = this.disclosureDigest(disclosure);
-        if (!sdDigests.includes(digest)) {
-          return { verified: false, error: 'Disclosure digest not found in _sd' };
+        if (byDigest.has(digest)) {
+          return { verified: false, error: 'Disclosure sent more than once' };
         }
-        const [, name, value] = JSON.parse(
-          new TextDecoder().decode(jose.base64url.decode(disclosure)),
-        );
-        claims[name] = value;
+        byDigest.set(digest, disclosure);
       }
+
+      let claims: Record<string, any>;
+      try {
+        claims = this.processDisclosures(payload, byDigest);
+      } catch (err) {
+        return { verified: false, error: (err as Error).message };
+      }
+      delete claims._sd_alg;
 
       // A caller that supplies a nonce/audience to check is asking for holder
       // binding to be enforced, not merely reported if present. Without this,
@@ -325,6 +326,81 @@ export class JwtSignerService {
     } catch (err) {
       return { verified: false, error: `${err}` };
     }
+  }
+
+  // Rebuilds the claims from the signed payload and the Disclosures (by digest), as in RFC 9901
+  // Section 7.1: digests are looked up in every `_sd` array and `{"...": digest}` array element, at
+  // any depth and inside disclosed values. Undisclosed array elements are dropped. Throws on a
+  // Disclosure no digest references, a digest seen twice, or a malformed or colliding Disclosure.
+  private processDisclosures(payload: Record<string, any>, byDigest: Map<string, string>): Record<string, any> {
+    const seen = new Set<string>();
+    // defineProperty, not assignment, so a claim named "__proto__" stays a plain property.
+    const set = (obj: Record<string, any>, key: string, value: any) =>
+      Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+    // Decodes a Disclosure only once its digest is found, so an unreferenced one is reported as such.
+    const lookup = (digest: string) => {
+      if (seen.has(digest)) throw new Error('Digest appears more than once');
+      seen.add(digest);
+      const disclosure = byDigest.get(digest);
+      return disclosure === undefined
+        ? undefined
+        : JSON.parse(new TextDecoder().decode(jose.base64url.decode(disclosure)));
+    };
+
+    const isDigestElement = (item: any) =>
+      item && typeof item === 'object' && !Array.isArray(item) &&
+      Object.keys(item).length === 1 && typeof item['...'] === 'string';
+
+    const walkArray = (node: any[]): any[] => {
+      const out: any[] = [];
+      for (const item of node) {
+        if (!isDigestElement(item)) {
+          out.push(walk(item));
+          continue;
+        }
+        const disclosure = lookup(item['...']);
+        if (disclosure === undefined) continue;
+        if (!Array.isArray(disclosure) || disclosure.length !== 2) {
+          throw new Error('Array element Disclosure must have 2 elements');
+        }
+        out.push(walk(disclosure[1]));
+      }
+      return out;
+    };
+
+    const walkObject = (node: Record<string, any>): Record<string, any> => {
+      const out: Record<string, any> = {};
+      for (const [key, value] of Object.entries(node)) {
+        if (key !== '_sd') set(out, key, walk(value));
+      }
+      const digests = node._sd ?? [];
+      if (!Array.isArray(digests)) throw new Error('_sd must be an array');
+      for (const digest of digests) {
+        const disclosure = lookup(digest);
+        if (disclosure === undefined) continue;
+        if (!Array.isArray(disclosure) || disclosure.length !== 3) {
+          throw new Error('Object property Disclosure must have 3 elements');
+        }
+        const [, name, value] = disclosure;
+        if (typeof name !== 'string' || name === '_sd' || name === '...' || Object.prototype.hasOwnProperty.call(out, name)) {
+          throw new Error(`Disclosure claim name '${name}' is not allowed here`);
+        }
+        set(out, name, walk(value));
+      }
+      return out;
+    };
+
+    const walk = (node: any): any => {
+      if (Array.isArray(node)) return walkArray(node);
+      if (node && typeof node === 'object') return walkObject(node);
+      return node;
+    };
+
+    const claims = walk(payload);
+    if ([...byDigest.keys()].some((digest) => !seen.has(digest))) {
+      throw new Error('Disclosure digest not found in _sd');
+    }
+    return claims;
   }
 
   private disclosureDigest(disclosure: string): string {

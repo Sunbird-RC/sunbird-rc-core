@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException, InternalServerErrorException, Logger } from '@nestjs/common';
 import * as jose from 'jose';
+import * as crypto from 'crypto';
 import { JwtSignerService } from './jwt.service';
 import { PrismaService } from '../utils/prisma.service';
 import { createInMemoryPrismaMock } from '../utils/test-infra.util';
@@ -421,6 +422,86 @@ describe('JwtSignerService', () => {
       const result = await service.verifySdJwt(`${sdJwt}not-a-valid-kb-jwt`, undefined, { nonce: 'n-1' });
       expect(result.verified).toBe(false);
       expect(result.error).toContain('KB-JWT invalid');
+    });
+
+    describe('nested and array Disclosures (RFC 9901 Section 7.1)', () => {
+      // Signs `payload` as-is and attaches the given Disclosures, so tests control where each digest sits.
+      const encode = (d: any[]) => Buffer.from(JSON.stringify(d)).toString('base64url');
+      const digest = (d: string) => jose.base64url.encode(crypto.createHash('sha256').update(d, 'ascii').digest());
+      async function present(payload: Record<string, any>, disclosures: string[]) {
+        const { jwt } = await issueJwt(payload);
+        return [jwt, ...disclosures, ''].join('~');
+      }
+
+      it('reveals a Disclosure referenced from a nested _sd', async () => {
+        const city = encode(['s1', 'city', 'Pune']);
+        const sdJwt = await present({ address: { country: 'IN', _sd: [digest(city)] } }, [city]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: true, claims: { address: { country: 'IN', city: 'Pune' } } });
+      });
+
+      it('reveals disclosed array elements and drops undisclosed ones', async () => {
+        const inEl = encode(['s1', 'IN']);
+        const usEl = encode(['s2', 'US']);
+        const sdJwt = await present({ nationalities: [{ '...': digest(inEl) }, { '...': digest(usEl) }, 'FR'] }, [inEl]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: true, claims: { nationalities: ['IN', 'FR'] } });
+      });
+
+      it('reveals a Disclosure nested inside another disclosed value', async () => {
+        const city = encode(['s1', 'city', 'Pune']);
+        const address = encode(['s2', 'address', { _sd: [digest(city)] }]);
+        const sdJwt = await present({ _sd: [digest(address)] }, [address, city]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: true, claims: { address: { city: 'Pune' } } });
+      });
+
+      it('rejects a digest that appears more than once', async () => {
+        const age = encode(['s1', 'age', 30]);
+        const sdJwt = await present({ _sd: [digest(age)], other: { _sd: [digest(age)] } }, [age]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: 'Digest appears more than once' });
+      });
+
+      it('reports an undecodable Disclosure no digest references as not found', async () => {
+        const sdJwt = await present({ name: 'Alice' }, ['not-a-disclosure']);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: 'Disclosure digest not found in _sd' });
+      });
+
+      it('rejects the same Disclosure sent twice', async () => {
+        const age = encode(['s1', 'age', 30]);
+        const sdJwt = await present({ _sd: [digest(age)] }, [age, age]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: 'Disclosure sent more than once' });
+      });
+
+      it('rejects a 2-element Disclosure referenced from _sd', async () => {
+        const bad = encode(['s1', 'IN']);
+        const sdJwt = await present({ _sd: [digest(bad)] }, [bad]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: 'Object property Disclosure must have 3 elements' });
+      });
+
+      it('rejects a 3-element Disclosure referenced from an array element', async () => {
+        const bad = encode(['s1', 'country', 'IN']);
+        const sdJwt = await present({ nationalities: [{ '...': digest(bad) }] }, [bad]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: 'Array element Disclosure must have 2 elements' });
+      });
+
+      it('rejects a Disclosure that overwrites a visible claim', async () => {
+        const name = encode(['s1', 'name', 'Mallory']);
+        const sdJwt = await present({ name: 'Alice', _sd: [digest(name)] }, [name]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: "Disclosure claim name 'name' is not allowed here" });
+      });
+
+      it('rejects a Disclosure named _sd', async () => {
+        const bad = encode(['s1', '_sd', ['x']]);
+        const sdJwt = await present({ _sd: [digest(bad)] }, [bad]);
+        expect(await service.verifySdJwt(sdJwt)).toEqual({ verified: false, error: "Disclosure claim name '_sd' is not allowed here" });
+      });
+
+      it('keeps a disclosed claim named __proto__ as a plain property', async () => {
+        const proto = encode(['s1', '__proto__', { polluted: true }]);
+        const sdJwt = await present({ _sd: [digest(proto)] }, [proto]);
+        const result = await service.verifySdJwt(sdJwt);
+        expect(result.verified).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(result.claims, '__proto__')).toBe(true);
+        expect((result.claims as any).polluted).toBeUndefined();
+      });
     });
   });
 
