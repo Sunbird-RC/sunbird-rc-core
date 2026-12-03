@@ -34,6 +34,7 @@ describe('JwtSignerService', () => {
   });
 
   afterEach(() => {
+    delete process.env.ENFORCE_KEY_AUTHORITY;
     jest.restoreAllMocks();
   });
 
@@ -157,6 +158,7 @@ describe('JwtSignerService', () => {
     });
 
     it('refuses a caller from another authority before adding a key to the DID', async () => {
+      process.env.ENFORCE_KEY_AUTHORITY = 'true';
       await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519', authority: 'moe' });
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
       const createSpy = jest.spyOn(t.provider, 'createKey');
@@ -188,6 +190,7 @@ describe('JwtSignerService', () => {
     });
 
     it('signs through the key provider and refuses callers from another authority', async () => {
+      process.env.ENFORCE_KEY_AUTHORITY = 'true';
       await t.signing.createKey({ keyId: `${signerDID}#jwt-key-1`, did: signerDID, algorithm: 'P-256', authority: 'moe' });
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
       const signSpy = jest.spyOn(t.provider, 'sign');

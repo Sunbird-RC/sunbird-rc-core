@@ -12,7 +12,7 @@ const REQUIRED_METHODS = ['capabilities', 'createKey', 'getPublicKey', 'sign'];
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const v = env[name];
-  if (!v || !v.trim()) throw new Error(`${name} is required for KEY_PROVIDER '${env.KEY_PROVIDER || 'vault-transit'}'`);
+  if (!v || !v.trim()) throw new Error(`${name} is required for KEY_PROVIDER '${env.KEY_PROVIDER || 'vault-kv'}'`);
   return v.trim();
 }
 
@@ -25,7 +25,7 @@ export function requiredAlgorithms(env: NodeJS.ProcessEnv = process.env): KeyAlg
 }
 
 export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): Promise<KeyProvider> {
-  const name = (env.KEY_PROVIDER || 'vault-transit').trim();
+  const name = (env.KEY_PROVIDER || 'vault-kv').trim(); // v2.1 behaviour by default
   switch (name) {
     case 'vault-transit':
       return new VaultTransitProvider({

@@ -1,19 +1,21 @@
 # Signing Key Management Setup
 
-identity-service signs credentials with issuer keys kept in a key management system (KMS). Keys are created inside the KMS and never leave it. Pick a provider, set its environment variables, restart identity-service.
+identity-service signs credentials with issuer keys held by a key provider. The default, `vault-kv`, works as v2.1 did. `vault-transit` and `azure-keyvault` create keys inside the KMS and never let them leave it. Pick a provider, set its environment variables, restart identity-service.
 
 ## 1. Choose a provider
 
 | Provider | `KEY_PROVIDER` | Key types |
 |---|---|---|
-| HashiCorp Vault Transit | `vault-transit` (default) | Ed25519, P-256 |
+| HashiCorp Vault Transit | `vault-transit` | Ed25519, P-256 |
 | Azure Key Vault (Standard, Premium) or Managed HSM | `azure-keyvault` | P-256 only |
-| HashiCorp Vault KV: keys used inside identity-service, as in v2.1 | `vault-kv` | Ed25519, P-256 |
+| HashiCorp Vault KV: keys used inside identity-service, as in v2.1 | `vault-kv` (default) | Ed25519, P-256 |
 | Your own (AWS KMS, GCP KMS, …) | `custom` | Your choice |
 
-Upgrading from v2.1: `vault-kv` signs with the keys v2.1 stored, with no key migration. Every other provider needs the v2.1 keys migrated first. JSON-LD proofs follow the key type as in v2.1: `Ed25519VerificationKey2020` and `2018` keys keep `Ed25519Signature2020` and `2018` proofs; `Multikey` and P-256 keys use Data Integrity (`eddsa-rdfc-2022`, `ecdsa-rdfc-2019`).
+Upgrading from v2.1: `vault-kv` (the default) signs with the keys v2.1 stored, with no key migration. Every other provider needs the v2.1 keys migrated first. JSON-LD proofs follow the key type as in v2.1: `Ed25519VerificationKey2020` and `2018` keys keep `Ed25519Signature2020` and `2018` proofs; `Multikey` and P-256 keys use Data Integrity (`eddsa-rdfc-2022`, `ecdsa-rdfc-2019`).
 
-## 2. Vault Transit (default)
+Authority checks are off by default, as in v2.1. With `ENFORCE_KEY_AUTHORITY=true`, a key created by a caller whose token carries an authority (claim `AUTHORITY_CLAIM`, default `authority`) signs only for callers with the same authority.
+
+## 2. Vault Transit
 
 ```bash
 VAULT_BASE_URL=http://vault:8200/v1
@@ -56,7 +58,7 @@ SIGNING_ALGORITHM=JsonWebSignature2020
 
 On Azure, JSON-LD credentials are signed with the ECDSA cryptosuite (`ecdsa-rdfc-2019`, P-256); JWT, SD-JWT and mdoc work as on Vault.
 
-## 4. Vault KV
+## 4. Vault KV (default)
 
 ```bash
 KEY_PROVIDER=vault-kv
@@ -68,7 +70,7 @@ VAULT_KV_PATH=rcw/identity/private_keys # optional; the v2.1 location
 
 Private keys are read from KV and used inside identity-service, so this provider does not keep keys inside a signing boundary; identity-service logs a warning at startup. Existing v2.1 DIDs sign with their keys as they are; new DIDs get keys stored in KV. Audit and authority checks apply as with other providers. RSA keys cannot sign.
 
-**Docker Compose:** with `KEY_PROVIDER=vault-kv` in `.env`, `setup_vault.sh` and `enable-v2.sh` enable the KV engine.
+**Docker Compose:** `setup_vault.sh` and `enable-v2.sh` enable the KV engine unless `KEY_PROVIDER` in `.env` names another provider.
 
 ## 5. Custom provider
 

@@ -14,6 +14,8 @@ describe('MdocService', () => {
   let t: ReturnType<typeof createTestSigning>;
   let service: MdocService;
 
+  afterEach(() => { delete process.env.ENFORCE_KEY_AUTHORITY; });
+
   beforeEach(() => {
     prisma = { identity: { findUnique: jest.fn() } };
     t = createTestSigning(createInMemoryPrismaMock());
@@ -106,6 +108,7 @@ describe('MdocService', () => {
     });
 
     it('refuses callers from another authority', async () => {
+      process.env.ENFORCE_KEY_AUTHORITY = 'true';
       const publicKeyJwk = await t.signing.createKey({ keyId: vmId, did: signerDID, algorithm: 'P-256', authority: 'moe' });
       prisma.identity.findUnique.mockResolvedValue({
         id: signerDID,

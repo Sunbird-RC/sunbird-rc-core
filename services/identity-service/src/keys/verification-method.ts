@@ -17,9 +17,9 @@ const DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM: Record<string, string> = {
   RsaSignature2018: 'RsaVerificationKey2018',
 };
 
-// Key type used when POST /did/generate has no keyPairType. Multikey (Ed25519) is the form the eddsa-rdfc-2022 cryptosuite defines.
+// Key type used when POST /did/generate has no keyPairType; with SIGNING_ALGORITHM unset, the v2.1 key type.
 export function defaultVmType(signingAlgorithm?: string): string {
-  return DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM[signingAlgorithm || ''] || 'Multikey';
+  return DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM[signingAlgorithm || ''] || 'Ed25519VerificationKey2020';
 }
 
 export function algorithmForVmType(type: SupportedVmType): KeyAlgorithm {

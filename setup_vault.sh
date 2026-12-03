@@ -68,9 +68,9 @@ secrets=$(docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "
 if [[ $secrets != *$'\n'"transit/"* ]]; then
   docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable transit
 fi
-# KEY_PROVIDER=vault-kv keeps signing keys in the KV v2 engine instead of Transit.
+# KEY_PROVIDER=vault-kv (the default) keeps signing keys in the KV v2 engine instead of Transit.
 key_provider="${KEY_PROVIDER:-$(sed -n 's/^KEY_PROVIDER=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
-if [[ "$key_provider" == "vault-kv" ]]; then
+if [[ "${key_provider:-vault-kv}" == "vault-kv" ]]; then
   kv_mount="${VAULT_KV_MOUNT:-$(sed -n 's/^VAULT_KV_MOUNT=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
   if [[ $secrets != *$'\n'"${kv_mount:-kv}/"* ]]; then
     docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable -path="${kv_mount:-kv}" kv-v2

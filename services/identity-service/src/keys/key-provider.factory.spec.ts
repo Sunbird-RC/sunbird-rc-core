@@ -14,9 +14,9 @@ function writeModule(source: string): string {
 }
 
 describe('key provider factory', () => {
-  it('defaults to vault-transit', async () => {
+  it('defaults to vault-kv, as in v2.1', async () => {
     const p = await createKeyProvider({ VAULT_BASE_URL: 'http://vault:8200/v1', VAULT_TOKEN: 't' } as any);
-    expect(p.name).toBe('vault-transit');
+    expect(p.name).toBe('vault-kv');
   });
   it('rejects unknown providers and missing config', async () => {
     await expect(createKeyProvider({ KEY_PROVIDER: 'nope' } as any)).rejects.toThrow("Unknown KEY_PROVIDER 'nope'");
@@ -72,7 +72,7 @@ describe('key provider factory', () => {
     });
     it('fails startup when the provider cannot create the default key type', async () => {
       await expect(assertDefaultKeyType(p256Only, {} as any))
-        .rejects.toThrow("Default key type 'Multikey' (Ed25519, from SIGNING_ALGORITHM='') is not supported by KEY_PROVIDER 'in-memory'. Set SIGNING_ALGORITHM=JsonWebSignature2020");
+        .rejects.toThrow("Default key type 'Ed25519VerificationKey2020' (Ed25519, from SIGNING_ALGORITHM='') is not supported by KEY_PROVIDER 'in-memory'. Set SIGNING_ALGORITHM=JsonWebSignature2020");
       await expect(assertDefaultKeyType(p256Only, { SIGNING_ALGORITHM: 'Ed25519Signature2018' } as any))
         .rejects.toThrow("Default key type 'Ed25519VerificationKey2018'");
     });

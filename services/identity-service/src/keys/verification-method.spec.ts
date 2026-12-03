@@ -37,8 +37,8 @@ describe('verification-method', () => {
     expect(algorithmForVmType('Multikey')).toBe('Ed25519');
   });
 
-  it('defaults new DIDs to Multikey unless SIGNING_ALGORITHM names an older key type', () => {
-    expect(defaultVmType(undefined)).toBe('Multikey');
+  it('defaults new DIDs to the v2.1 key type unless SIGNING_ALGORITHM names another', () => {
+    expect(defaultVmType(undefined)).toBe('Ed25519VerificationKey2020');
     expect(defaultVmType('eddsa-rdfc-2022')).toBe('Multikey');
     expect(defaultVmType('Ed25519Signature2020')).toBe('Ed25519VerificationKey2020');
     expect(defaultVmType('JsonWebSignature2020')).toBe('JsonWebKey2020');

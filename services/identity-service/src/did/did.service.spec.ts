@@ -39,6 +39,13 @@ describe('DidService', () => {
     jest.restoreAllMocks();
   });
 
+  it('gives new DIDs an Ed25519 Multikey with SIGNING_ALGORITHM=eddsa-rdfc-2022', async () => {
+    service.signingAlgorithm = 'eddsa-rdfc-2022';
+    const result = await service.generateDID(doc);
+    expect(result.verificationMethod[0]).toMatchObject({ '@context': 'https://w3id.org/security/multikey/v1', type: 'Multikey' });
+    expect(result.verificationMethod[0].publicKeyMultibase.startsWith('z6Mk')).toBe(true);
+  });
+
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
@@ -73,14 +80,10 @@ describe('DidService', () => {
     expect(JSON.parse(stored.didDoc as string).id).toEqual(result.id);
   });
 
-  it('gives new DIDs an Ed25519 Multikey when SIGNING_ALGORITHM is unset', async () => {
+  it('gives new DIDs the v2.1 Ed25519VerificationKey2020 key when SIGNING_ALGORITHM is unset', async () => {
     service.signingAlgorithm = undefined;
     const result = await service.generateDID(doc);
-    expect(result.verificationMethod[0]).toMatchObject({
-      '@context': 'https://w3id.org/security/multikey/v1',
-      type: 'Multikey',
-    });
-    expect(result.verificationMethod[0].publicKeyMultibase.startsWith('z6Mk')).toBe(true);
+    expect(result.verificationMethod[0].type).toBe('Ed25519VerificationKey2020');
     expect((await t.registry.findById(`${result.id}#key-0`)).algorithm).toBe('Ed25519');
   });
 

@@ -58,6 +58,7 @@ describe('VcService', () => {
   });
 
   afterEach(() => {
+    delete process.env.ENFORCE_KEY_AUTHORITY;
     jest.restoreAllMocks();
   });
 
@@ -88,6 +89,7 @@ describe('VcService', () => {
   });
 
   it('denies callers from another authority', async () => {
+    process.env.ENFORCE_KEY_AUTHORITY = 'true';
     const owned = await didService.generateDID({ alsoKnownAs: [], services: [], method: 'test' }, { authority: 'moe' });
     await expect(service.sign(owned.id, signPayload, { authority: 'agri' })).rejects.toThrow('not authorised');
   });

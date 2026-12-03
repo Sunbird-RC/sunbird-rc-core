@@ -1,8 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 const Vault = require("hashi-vault-js");
 
-// Vault connectivity for the health check only. Signing keys live in Vault Transit and are used through
-// src/keys/providers/vault-transit.provider.ts; identity-service does not use the KV secrets engine.
+// Vault connectivity for the health check only. Signing keys are used through src/keys/providers.
 @Injectable()
 export class VaultService {
   private vault: any;

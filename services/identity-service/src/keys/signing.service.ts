@@ -104,7 +104,7 @@ export class SigningService {
   }
 
   private enforceAuthority(): boolean {
-    return (process.env.ENFORCE_KEY_AUTHORITY ?? 'true').trim() !== 'false';
+    return (process.env.ENFORCE_KEY_AUTHORITY ?? '').trim() === 'true'; // off by default, as in v2.1
   }
 
   private async audit(

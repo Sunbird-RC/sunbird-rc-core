@@ -48,8 +48,10 @@ describe('SigningService', () => {
     expect(rows[rows.length - 1].outcome).toBe('DENIED');
   });
 
-  it('enforces authority scoping unless ENFORCE_KEY_AUTHORITY=false', async () => {
+  it('enforces authority scoping only with ENFORCE_KEY_AUTHORITY=true (off by default, as in v2.1)', async () => {
     await t.signing.createKey({ keyId: `${did}#auth`, did, algorithm: 'Ed25519', authority: 'moe' });
+    await expect(t.signing.sign(`${did}#auth`, data, 'ldp_vc', { authority: 'agri' })).resolves.toHaveLength(64);
+    process.env.ENFORCE_KEY_AUTHORITY = 'true';
     await expect(t.signing.sign(`${did}#auth`, data, 'ldp_vc', { authority: 'agri' })).rejects.toBeInstanceOf(ForbiddenException);
     await expect(t.signing.sign(`${did}#auth`, data, 'ldp_vc', {})).rejects.toBeInstanceOf(ForbiddenException);
     await expect(t.signing.sign(`${did}#auth`, data, 'ldp_vc', { authority: 'moe' })).resolves.toHaveLength(64);
