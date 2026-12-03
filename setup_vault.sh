@@ -37,7 +37,7 @@ until check_vault_status; do
 done
 
 
-if [[ $vault_status == *"Initialized     true"* ]]; then
+if [[ $vault_status =~ Initialized[[:space:]]+true ]]; then
     echo "Vault is initialized already. Unsealing if it is not unsealed"
 else
   # keys contains ansi escape sequences, remove them if any
@@ -59,7 +59,7 @@ docker-compose -f "$COMPOSE_FILE" exec -T "$SERVICE_NAME" vault operator unseal 
 
 root_token=$(sed -n 's/Initial Root Token: \(.*\)/\1/p' keys.txt | tr -dc '[:print:]')
 
-if [[ $vault_status != *"Initialized     true"* ]]; then
+if [[ ! $vault_status =~ Initialized[[:space:]]+true ]]; then
   sed -i "s/VAULT_TOKEN=.*/VAULT_TOKEN=$root_token/" ".env"
 fi
 
