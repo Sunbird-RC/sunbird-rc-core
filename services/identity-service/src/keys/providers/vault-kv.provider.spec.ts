@@ -118,7 +118,7 @@ describe('KEY_PROVIDER=vault-kv end to end (registry, JSON-LD, JWT)', () => {
     expect(await t.registry.listByDid(did)).toEqual([]);
 
     const signed: any = await vc.sign(did, payload);
-    expect(signed.proof).toMatchObject({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022', verificationMethod: `${did}#key-0` });
+    expect(signed.proof).toMatchObject({ type: 'Ed25519Signature2020', verificationMethod: `${did}#key-0` });
     expect(await vc.verify(did, signed)).toBe(true);
 
     const token = await jwt.signJwt(did, { sub: 'holder' });

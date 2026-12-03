@@ -11,7 +11,7 @@ identity-service signs credentials with issuer keys kept in a key management sys
 | HashiCorp Vault KV: keys used inside identity-service, as in v2.1 | `vault-kv` | Ed25519, P-256 |
 | Your own (AWS KMS, GCP KMS, …) | `custom` | Your choice |
 
-Upgrading from v2.1: `vault-kv` signs with the keys v2.1 stored, with no key migration. Every other provider needs the v2.1 keys migrated first.
+Upgrading from v2.1: `vault-kv` signs with the keys v2.1 stored, with no key migration. Every other provider needs the v2.1 keys migrated first. JSON-LD proofs follow the key type as in v2.1: `Ed25519VerificationKey2020` and `2018` keys keep `Ed25519Signature2020` and `2018` proofs; `Multikey` and P-256 keys use Data Integrity (`eddsa-rdfc-2022`, `ecdsa-rdfc-2019`).
 
 ## 2. Vault Transit (default)
 
@@ -46,23 +46,13 @@ SIGNING_ALGORITHM=JsonWebSignature2020
 | `client-secret` | Outside Azure, and AKS | `az ad sp create-for-rbac --name rc-identity-service`; use `appId`, `tenant`, `password` as client ID, tenant ID, secret |
 | `managed-identity` | Azure VM, App Service, Functions | Enable an identity on the host; set `AZURE_CLIENT_ID` only for a user-assigned identity |
 
-**Access:** give the login identity read, create and sign on keys only.
+**Access:** identity-service needs read, create and sign on keys.
 
-```bash
-# Key Vault
-az role definition create --role-definition '{
-  "Name": "Sunbird RC Signing Key User", "Actions": [], "NotDataActions": [],
-  "DataActions": ["Microsoft.KeyVault/vaults/keys/read",
-                  "Microsoft.KeyVault/vaults/keys/create/action",
-                  "Microsoft.KeyVault/vaults/keys/sign/action"],
-  "AssignableScopes": ["/subscriptions/<subscription-id>"]}'
-az role assignment create --role "Sunbird RC Signing Key User" --assignee <app-or-principal-id> \
-  --scope "$(az keyvault show -n <name> --query id -o tsv)"
-
-# Managed HSM
-az keyvault role assignment create --hsm-name <name> --role "Managed HSM Crypto User" \
-  --assignee <app-or-principal-id> --scope /keys
-```
+| Vault setup | Grant the login identity |
+|---|---|
+| Key Vault, Azure RBAC | A custom role with data actions `Microsoft.KeyVault/vaults/keys/read`, `keys/create/action`, `keys/sign/action`; or built-in `Key Vault Crypto Officer` (also allows delete and purge) |
+| Key Vault, access policies | Key permissions Get, Create, Sign |
+| Managed HSM | Built-in `Managed HSM Crypto User`, scope `/keys` |
 
 On Azure, JSON-LD credentials are signed with the ECDSA cryptosuite (`ecdsa-rdfc-2019`, P-256); JWT, SD-JWT and mdoc work as on Vault.
 

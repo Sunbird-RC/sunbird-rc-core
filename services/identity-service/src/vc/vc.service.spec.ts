@@ -16,6 +16,7 @@ describe('VcService', () => {
   let didDoc: any;
   let ed2018Doc: any;
   let p256Doc: any;
+  let multikeyDoc: any;
 
   const signPayload = {
     '@context': {
@@ -42,6 +43,12 @@ describe('VcService', () => {
       services: [],
       method: 'test',
       keyPairType: VerificationKeyType.JsonWebKey2020,
+    });
+    multikeyDoc = await didService.generateDID({
+      alsoKnownAs: [],
+      services: [],
+      method: 'test',
+      keyPairType: VerificationKeyType.Multikey,
     });
   });
 
@@ -103,24 +110,36 @@ describe('VcService', () => {
   });
 
   describe('additional signature suites', () => {
-    it('signs an Ed25519 DID with DataIntegrityProof / eddsa-rdfc-2022 through the KeyProvider', async () => {
+    it('keeps the v2.1 Ed25519Signature2020 proof for an Ed25519VerificationKey2020 DID, signed through the KeyProvider', async () => {
       const signSpy = jest.spyOn(t.provider, 'sign');
       const signed: any = await service.sign(didDoc.id, signPayload);
       expect(signSpy).toHaveBeenCalledTimes(1);
       expect(signSpy.mock.calls[0][1]).toBe('Ed25519');
       expect(signed.proof).toMatchObject({
+        type: 'Ed25519Signature2020',
+        verificationMethod: `${didDoc.id}#key-0`,
+        proofPurpose: 'assertionMethod',
+      });
+      expect(await service.verify(didDoc.id, signed)).toBe(true);
+      signed.name = 'Hello changed';
+      expect(await service.verify(didDoc.id, signed)).toBe(false);
+    });
+
+    it('signs a Multikey DID with DataIntegrityProof / eddsa-rdfc-2022 through the KeyProvider', async () => {
+      const signSpy = jest.spyOn(t.provider, 'sign');
+      const signed: any = await service.sign(multikeyDoc.id, signPayload);
+      expect(signSpy).toHaveBeenCalledTimes(1);
+      expect(signSpy.mock.calls[0][1]).toBe('Ed25519');
+      expect(signed.proof).toMatchObject({
         type: 'DataIntegrityProof',
         cryptosuite: 'eddsa-rdfc-2022',
-        verificationMethod: `${didDoc.id}#key-0`,
+        verificationMethod: `${multikeyDoc.id}#key-0`,
         proofPurpose: 'assertionMethod',
       });
       expect(signed['@context']).toContain('https://w3id.org/security/data-integrity/v2');
     });
 
     it('signs and verifies a Multikey DID with eddsa-rdfc-2022', async () => {
-      const multikeyDoc = await didService.generateDID({
-        alsoKnownAs: [], services: [], method: 'test', keyPairType: VerificationKeyType.Multikey,
-      });
       expect(multikeyDoc.verificationMethod[0].type).toBe('Multikey');
       const signed: any = await service.sign(multikeyDoc.id, signPayload);
       expect(signed.proof).toMatchObject({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022' });
@@ -171,7 +190,7 @@ describe('VcService', () => {
     });
 
     it('rejects a Data Integrity proof whose key is not one of the signer DID\'s keys', async () => {
-      const signed: any = await service.sign(didDoc.id, signPayload);
+      const signed: any = await service.sign(multikeyDoc.id, signPayload);
       const getSuite = jest.spyOn(service, 'getSuite');
       expect(await service.verify(p256Doc.id, signed)).toBe(false);
       expect(getSuite).not.toHaveBeenCalled();
@@ -182,11 +201,12 @@ describe('VcService', () => {
       await expect(service.sign(keyless.id, signPayload)).rejects.toThrow(BadRequestException);
     });
 
-    it('signs and verifies an Ed25519VerificationKey2018 DID with eddsa-rdfc-2022', async () => {
+    it('keeps the v2.1 Ed25519Signature2018 proof for an Ed25519VerificationKey2018 DID', async () => {
       const signed: any = await service.sign(ed2018Doc.id, signPayload);
-      expect(signed.proof).toMatchObject({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022' });
-      const verified = await service.verify(ed2018Doc.id, signed);
-      expect(verified).toEqual(true);
+      expect(signed.proof).toMatchObject({ type: 'Ed25519Signature2018', verificationMethod: `${ed2018Doc.id}#key-0` });
+      expect(await service.verify(ed2018Doc.id, signed)).toBe(true);
+      signed.name = 'Hello changed';
+      expect(await service.verify(ed2018Doc.id, signed)).toBe(false);
     });
   });
 

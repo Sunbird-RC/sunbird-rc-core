@@ -357,7 +357,7 @@ redeploy.
 | `VAULT_TOKEN` | scoped policy token in production, not the root token |
 | `VAULT_BASE_URL` | e.g. `http://vault:8200/v1/` |
 | `KEY_PROVIDER` | where signing keys are held: `vault-transit` (default), `azure-keyvault`, `vault-kv`, `custom`; see `KEY_MANAGEMENT.md` |
-| `SIGNING_ALGORITHM` | e.g. `eddsa-rdfc-2022` — key type of new issuer DIDs (`eddsa-rdfc-2022`: Ed25519 `Multikey`; `JsonWebSignature2020`: P-256). The `ldp_vc` cryptosuite follows the key; ES256/EC keys for the other formats are generated per-DID on demand |
+| `SIGNING_ALGORITHM` | e.g. `eddsa-rdfc-2022` — key type of new issuer DIDs (`eddsa-rdfc-2022`: Ed25519 `Multikey`; `JsonWebSignature2020`: P-256). The `ldp_vc` proof follows the key type (`Ed25519VerificationKey2020` keys keep the v2.1 `Ed25519Signature2020` proof); ES256/EC keys for the other formats are generated per-DID on demand |
 | `ENABLE_AUTH` | enforced here via `src/auth/auth.guard.ts` |
 | `WEB_DID_BASE_URL` | only relevant if issuing `did:web` identifiers |
 

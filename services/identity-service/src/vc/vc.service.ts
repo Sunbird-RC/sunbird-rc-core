@@ -14,6 +14,10 @@ import * as jsonld from 'jsonld';
 import { DOCUMENTS } from './documents';
 import { RSAKeyPair } from "crypto-ld";
 const AssertionProofPurpose = jsigs.purposes.AssertionProofPurpose;
+const LEGACY_SUITE_FOR_KEY: Record<string, string> = {
+  Ed25519VerificationKey2020: 'Ed25519Signature2020',
+  Ed25519VerificationKey2018: 'Ed25519Signature2018',
+};
 @Injectable()
 export default class VcService {
   map = {
@@ -102,18 +106,26 @@ export default class VcService {
       throw new InternalServerErrorException(`Active key '${active.id}' has no usable verification method on the DID document`);
     }
     if (!this.map.DataIntegrityProof) await this.init();
-    const cryptosuite = active.algorithm === 'P-256' ? this.map.ecdsaRdfc2019 : this.map.eddsaRdfc2022;
 
-    // The suite canonicalises and hashes the document; only those bytes are sent to the key provider.
+    // The suite canonicalises the document; only the bytes to sign are sent to the key provider.
     const signer = {
       id: verificationMethod.id,
       algorithm: active.algorithm,
       sign: async ({ data }: { data: Uint8Array }) => this.signing.sign(verificationMethod.id, data, 'ldp_vc', ctx),
     };
+    // The proof follows the key type, as in v2.1: Ed25519VerificationKey2020/2018 keys keep their v2.1 proofs, so
+    // verifiers of existing issuers see no change. Multikey (Ed25519) and P-256 keys get Data Integrity proofs.
+    const legacySuite = active.algorithm === 'Ed25519' && LEGACY_SUITE_FOR_KEY[verificationMethod.type];
+    const suite = legacySuite
+      ? new this.map[legacySuite]({ signer })
+      : new this.map.DataIntegrityProof({
+          signer,
+          cryptosuite: active.algorithm === 'P-256' ? this.map.ecdsaRdfc2019 : this.map.eddsaRdfc2022,
+        });
     try {
       return await jsigs.sign({...toSign}, {
         purpose: new AssertionProofPurpose(),
-        suite: new this.map.DataIntegrityProof({ signer, cryptosuite }),
+        suite,
         documentLoader: this.getDocumentLoader(didDoc),
         addSuiteContext: true,
         compactProof: false

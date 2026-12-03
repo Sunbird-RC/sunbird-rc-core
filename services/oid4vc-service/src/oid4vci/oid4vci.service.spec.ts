@@ -85,7 +85,7 @@ describe('Oid4vciService', () => {
       schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['ldp_vc', 'vc+sd-jwt'] })]);
       const supported = (await makeService().issuerMetadata() as any).credential_configurations_supported;
       expect(supported['did:schema:teacher_ldp_vc'].credential_signing_alg_values_supported)
-        .toEqual(['eddsa-rdfc-2022', 'ecdsa-rdfc-2019']);
+        .toEqual(['Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019']);
       expect(supported['did:schema:teacher_vc+sd-jwt'].credential_signing_alg_values_supported).toEqual(['ES256']);
     });
 
