@@ -3,7 +3,7 @@
 # This script does the following things
 # * Start a vault instance with vault/vault.json configuration
 # * Unseal the vault
-# * Create a v2 kv engine 
+# * Create a v2 kv engine and the Transit engine
 # * Prints the unseal keys and root token
 # * This script does not automatically unseal vault on restarts, it only works with fresh installations
 
@@ -56,7 +56,9 @@ root_token=$(sed -n 's/Initial Root Token: \(.*\)/\1/p' keys.txt | tr -dc '[:pri
 # -i.bak works with both GNU and BSD (macOS) sed
 sed -i.bak "s/VAULT_TOKEN:.*/VAULT_TOKEN: $root_token/" "$COMPOSE_FILE" && rm -f "$COMPOSE_FILE.bak"
 
+# KV for KEY_PROVIDER=vault-kv (the default, as in v2.1); Transit for KEY_PROVIDER=vault-transit.
 docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable -path=kv kv-v2
+docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable transit
 
 echo -e "\nNOTE: STORE THE FOLLOWING KEYS SOMEWHERE SAFELY. THESE ARE USED TO UNSEAL VAULT ON RESTARTS"
 

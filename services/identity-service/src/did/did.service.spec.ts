@@ -1,14 +1,15 @@
+import { ConflictException } from '@nestjs/common';
 import { DidService } from './did.service';
 import { PrismaService } from '../utils/prisma.service';
-import { VaultService } from '../utils/vault.service';
-import { createPrismaServiceOrMock, createVaultServiceOrMock } from '../utils/test-infra.util';
+import { createPrismaServiceOrMock } from '../utils/test-infra.util';
+import { createTestSigning, settle } from '../keys/testing/test-signing.util';
 import { GenerateDidDTO, VerificationKeyType } from './dtos/GenerateDidRequest.dto';
 
 describe('DidService', () => {
   let service: DidService;
   let doc: GenerateDidDTO;
   let prisma: PrismaService;
-  let vault: VaultService;
+  let t: ReturnType<typeof createTestSigning>;
 
   const defaultDoc: GenerateDidDTO = {
     alsoKnownAs: ['C4GT', 'https://www.codeforgovtech.in/'],
@@ -29,8 +30,8 @@ describe('DidService', () => {
   beforeEach(async () => {
     doc = JSON.parse(JSON.stringify(defaultDoc));
     prisma = await createPrismaServiceOrMock();
-    vault = await createVaultServiceOrMock();
-    service = new DidService(prisma, vault);
+    t = createTestSigning(prisma);
+    service = new DidService(prisma, t.signing, t.registry);
     service.signingAlgorithm = 'Ed25519Signature2020';
   });
 
@@ -38,12 +39,18 @@ describe('DidService', () => {
     jest.restoreAllMocks();
   });
 
+  it('gives new DIDs an Ed25519 Multikey with SIGNING_ALGORITHM=eddsa-rdfc-2022', async () => {
+    service.signingAlgorithm = 'eddsa-rdfc-2022';
+    const result = await service.generateDID(doc);
+    expect(result.verificationMethod[0]).toMatchObject({ '@context': 'https://w3id.org/security/multikey/v1', type: 'Multikey' });
+    expect(result.verificationMethod[0].publicKeyMultibase.startsWith('z6Mk')).toBe(true);
+  });
+
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
 
-  it('generates no key pair and writes nothing to Vault when withKey is false', async () => {
-    const write = jest.spyOn(VaultService.prototype, 'writePvtKey');
+  it('generates no key pair when withKey is false', async () => {
     doc.withKey = false;
     const result = await service.generateDID(doc);
     expect(result.id.split(':')[1]).toEqual('C4GT');
@@ -51,15 +58,14 @@ describe('DidService', () => {
     expect(result.verificationMethod).toBeUndefined();
     expect(result.authentication).toBeUndefined();
     expect(result.assertionMethod).toBeUndefined();
-    expect(write).not.toHaveBeenCalled();
+    expect(await t.registry.listByDid(result.id)).toHaveLength(0);
   });
 
   it('treats withKey sent as the string "false" the same as false', async () => {
-    const write = jest.spyOn(VaultService.prototype, 'writePvtKey');
     (doc as any).withKey = 'false';
     const result = await service.generateDID(doc);
     expect(result.verificationMethod).toBeUndefined();
-    expect(write).not.toHaveBeenCalled();
+    expect(await t.registry.listByDid(result.id)).toHaveLength(0);
   });
 
   it('should generate a DID with a custom method', async () => {
@@ -72,6 +78,13 @@ describe('DidService', () => {
     const stored = await prisma.identity.findUnique({ where: { id: result.id } });
     expect(stored).toBeDefined();
     expect(JSON.parse(stored.didDoc as string).id).toEqual(result.id);
+  });
+
+  it('gives new DIDs the v2.1 Ed25519VerificationKey2020 key when SIGNING_ALGORITHM is unset', async () => {
+    service.signingAlgorithm = undefined;
+    const result = await service.generateDID(doc);
+    expect(result.verificationMethod[0].type).toBe('Ed25519VerificationKey2020');
+    expect((await t.registry.findById(`${result.id}#key-0`)).algorithm).toBe('Ed25519');
   });
 
   it('should generate a DID with a default method', async () => {
@@ -94,13 +107,10 @@ describe('DidService', () => {
     expect(result.verificationMethod[0].type).toStrictEqual(VerificationKeyType.Ed25519VerificationKey2018.toString());
   });
 
-  it('should generate a web DID with RsaVerificationKey2018 verification key', async () => {
+  it('rejects new RsaVerificationKey2018 keys (not supported by key providers)', async () => {
     doc.method = 'abc';
     doc.keyPairType = VerificationKeyType.RsaVerificationKey2018;
-    const result = await service.generateDID(doc);
-    expect(result).toBeDefined();
-    expect(result.verificationMethod).toBeDefined();
-    expect(result.verificationMethod[0].type).toStrictEqual(VerificationKeyType.RsaVerificationKey2018.toString());
+    await expect(service.generateDID(doc)).rejects.toThrow('RsaVerificationKey2018');
   });
 
   it('should generate a DID with a given ID', async () => {
@@ -126,9 +136,38 @@ describe('DidService', () => {
     await expect(service.generateDID(doc)).rejects.toThrow('Error writing DID to database');
   });
 
-  it('throws InternalServerErrorException when writing the private key to Vault fails', async () => {
-    jest.spyOn(vault, 'writePvtKey').mockRejectedValueOnce(new Error('vault down'));
-    await expect(service.generateDID(doc)).rejects.toThrow('Error writing private key to vault');
+  it('fails without storing a DID when the key provider cannot create the key', async () => {
+    jest.spyOn(t.provider, 'createKey').mockRejectedValueOnce(new Error('key provider down'));
+    doc.id = `did:c4gt:provider-down-${Date.now()}`;
+    await expect(service.generateDID(doc)).rejects.toThrow('Key creation failed');
+    expect(await prisma.identity.findUnique({ where: { id: doc.id } })).toBeNull();
+  });
+
+  it('removes the key record when the DID cannot be stored', async () => {
+    jest.spyOn(prisma.identity, 'create').mockRejectedValueOnce(new Error('db down'));
+    doc.id = `did:c4gt:db-down-${Date.now()}`;
+    await expect(service.generateDID(doc)).rejects.toThrow('Error writing DID to database');
+    expect(await t.registry.findById(`${doc.id}#key-0`)).toBeNull();
+  });
+
+  it('creates the key in the provider, registers it and publishes only the public key', async () => {
+    const result = await service.generateDID(doc);
+    const keyId = `${result.id}#key-0`;
+    expect(result.verificationMethod[0].id).toBe(keyId);
+    expect(JSON.stringify(result)).not.toMatch(/privateKey/);
+    expect(await t.registry.findById(keyId)).toMatchObject({ did: result.id, algorithm: 'Ed25519', status: 'ACTIVE' });
+  });
+
+  it('registers P-256 keys for JsonWebKey2020', async () => {
+    doc.keyPairType = VerificationKeyType.JsonWebKey2020;
+    const result = await service.generateDID(doc);
+    expect(result.verificationMethod[0].publicKeyJwk.crv).toBe('P-256');
+    expect((await t.registry.findById(`${result.id}#key-0`)).algorithm).toBe('P-256');
+  });
+
+  it('records the caller token authority on the key', async () => {
+    const result = await service.generateDID(doc, { authority: 'moe' });
+    expect((await t.registry.findById(`${result.id}#key-0`)).authority).toBe('moe');
   });
 
   it('resolve a DID', async () => {

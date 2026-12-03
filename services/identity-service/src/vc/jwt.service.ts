@@ -4,10 +4,13 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  HttpException,
 } from '@nestjs/common';
 import { PrismaService } from '../utils/prisma.service';
 import { resolveSelfContainedDidToJwk } from '../utils/self-contained-did.util';
-import { VaultService } from '../utils/vault.service';
+import { KeyAlreadyRegisteredError, SigningService } from '../keys/signing.service';
+import { KeyRegistryService } from '../keys/key-registry.service';
+import { SignContext } from '../keys/sign-context';
 import { DidService } from '../did/did.service';
 import { Identity } from '@prisma/client';
 import * as crypto from 'crypto';
@@ -26,20 +29,18 @@ export interface SdJwtVerifyResult {
 // Additive to the existing JSON-LD signing path in VcService:
 // - P-256 (ES256) keys are appended as extra verificationMethods on the DID
 //   document (index >= 1), so VcService.sign() — which uses index 0 — is untouched.
-// - Private JWKs live in Vault under the same secret as the Ed25519 keys,
-//   keyed by verificationMethod id (same convention as VcService.getSuite()).
+// - Private keys live in the configured KeyProvider; only signatures come back.
 @Injectable()
 export class JwtSignerService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly vault: VaultService,
     private readonly didService: DidService,
+    private readonly signing: SigningService,
+    private readonly registry: KeyRegistryService,
   ) {}
 
-  // Finds the DID's ES256 verification method, creating one if absent.
-  async ensureES256Key(
-    signerDID: string,
-  ): Promise<{ kid: string; privateJwk: jose.JWK }> {
+  // Returns the DID's ACTIVE P-256 key, creating '#jwt-key-1' inside the KeyProvider if it has none.
+  async ensureES256Key(signerDID: string, ctx: SignContext = {}): Promise<{ kid: string }> {
     let identity: Identity;
     try {
       identity = await this.prisma.identity.findUnique({
@@ -51,50 +52,46 @@ export class JwtSignerService {
     }
     if (!identity) throw new NotFoundException('Signer DID not found!');
 
+    const active = await this.registry.findActive(signerDID, 'P-256');
+    if (active) return { kid: active.id };
+
     const didDoc = this.parseDidDoc(identity);
     // A DID without verification methods (e.g. created with withKey=false) is an identifier only; never add a signing key to it.
     if (!didDoc.verificationMethod?.length) {
       throw new BadRequestException(`DID '${signerDID}' has no signing key (no verification method)`);
     }
-    const existing = (didDoc.verificationMethod || []).find(
+    const legacy = (didDoc.verificationMethod || []).find(
       (vm: any) => vm?.publicKeyJwk?.crv === 'P-256',
     );
-    if (existing) {
-      const privateKeys = (await this.vault.readPvtKey(signerDID)) || {};
-      const privateJwk = privateKeys[existing.id]?.privateKeyJwk;
-      if (!privateJwk) {
-        throw new InternalServerErrorException(
-          'ES256 private key missing from vault for ' + existing.id,
-        );
-      }
-      return { kid: existing.id, privateJwk };
+    if (legacy) {
+      throw new BadRequestException(
+        `P-256 key '${legacy.id}' exists on the DID but not in the key registry; it must be migrated to the key provider before it can sign`,
+      );
     }
-    return this.generateES256Key(signerDID, didDoc);
+    return this.generateES256Key(signerDID, didDoc, ctx);
   }
 
-  private async generateES256Key(signerDID: string, didDoc: any) {
+  private async generateES256Key(signerDID: string, didDoc: any, ctx: SignContext) {
     const kid = `${signerDID}#jwt-key-1`;
-    let publicJwk: jose.JWK;
-    let privateJwk: jose.JWK;
+    // The JWT key joins the DID's existing keys: only a caller allowed to sign with them may add it, and it takes
+    // their authority (none stays none).
+    const existing = await this.registry.listByDid(signerDID);
+    const owner = existing.find((k) => k.status === 'ACTIVE') ?? existing[0];
+    if (owner) await this.signing.assertCanSign(owner.id, 'jwt', ctx);
+    const authority = owner ? owner.authority : ctx.authority;
+    let jwk: jose.JWK;
     try {
-      const { publicKey, privateKey } = await jose.generateKeyPair(ES256, {
-        extractable: true,
-      });
-      publicJwk = await jose.exportJWK(publicKey);
-      privateJwk = await jose.exportJWK(privateKey);
-      publicJwk.alg = ES256;
-      publicJwk.use = 'sig';
-      publicJwk.kid = kid;
+      jwk = await this.signing.createKey({ keyId: kid, did: signerDID, algorithm: 'P-256', authority });
     } catch (err) {
-      Logger.error(`Error generating ES256 key pair: ${err}`);
-      throw new InternalServerErrorException('Error generating ES256 key pair');
+      // A concurrent request created this DID's JWT key first; use it (it also updates the DID document).
+      if (err instanceof KeyAlreadyRegisteredError) return { kid };
+      throw err;
     }
-
     const verificationMethod = {
       id: kid,
       type: 'JsonWebKey2020',
       controller: signerDID,
-      publicKeyJwk: publicJwk,
+      publicKeyJwk: { ...jwk, alg: ES256, use: 'sig', kid },
     };
     didDoc.verificationMethod = [
       ...(didDoc.verificationMethod || []),
@@ -117,33 +114,31 @@ export class JwtSignerService {
       });
     } catch (err) {
       Logger.error(`Error updating DID document with ES256 key: ${err}`);
+      await this.signing.discardKey(kid).catch(() => undefined);
       throw new InternalServerErrorException('Error updating DID document');
     }
-    try {
-      await this.vault.mergePvtKey({ [kid]: { privateKeyJwk: privateJwk } }, signerDID);
-    } catch (err) {
-      Logger.error(`Error writing ES256 key to vault: ${err}`);
-      throw new InternalServerErrorException('Error writing ES256 key to vault');
-    }
-    return { kid, privateJwk };
+    return { kid };
   }
 
-  // Signs an arbitrary JSON payload as a compact JWS (ES256).
+  // Signs an arbitrary JSON payload as a compact JWS (ES256). The signing input
+  // is sent to the key provider; the private key never enters this process.
   // The caller controls the claim set; only alg/kid/typ go in the header.
   async signJwt(
     signerDID: string,
     payload: object,
     header: Record<string, any> = {},
+    ctx: SignContext = {},
   ): Promise<string> {
-    const { kid, privateJwk } = await this.ensureES256Key(signerDID);
+    const { kid } = await this.ensureES256Key(signerDID, ctx);
+    const encodedHeader = jose.base64url.encode(JSON.stringify({ ...header, alg: ES256, kid }));
+    const encodedPayload = jose.base64url.encode(JSON.stringify(payload));
     try {
-      const key = await jose.importJWK(privateJwk, ES256);
-      return await new jose.CompactSign(
-        new TextEncoder().encode(JSON.stringify(payload)),
-      )
-        .setProtectedHeader({ ...header, alg: ES256, kid })
-        .sign(key);
+      const signature = await this.signing.sign(
+        kid, new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`), 'jwt', ctx,
+      );
+      return `${encodedHeader}.${encodedPayload}.${jose.base64url.encode(signature)}`;
     } catch (err) {
+      if (err instanceof HttpException) throw err;
       Logger.error('Error signing JWT:', err);
       throw new InternalServerErrorException('Error signing JWT');
     }
@@ -170,7 +165,7 @@ export class JwtSignerService {
       // key at #key-0 alongside a JWT signing key at #jwt-key-1), and falling
       // back would let a signature made for one purpose validate as if it
       // were made for another, or hide the fact that the token referenced an
-      // unknown/rotated key entirely.
+      // unknown key entirely.
       const vm = kid ? vms.find((m: any) => m.id === kid) : vms[0];
       if (!vm) {
         return {
@@ -199,6 +194,7 @@ export class JwtSignerService {
     payload: Record<string, any>,
     disclosable: string[] = [],
     header: Record<string, any> = {},
+    ctx: SignContext = {},
   ): Promise<string> {
     const sdPayload: Record<string, any> = { ...payload };
     const disclosures: string[] = [];
@@ -223,7 +219,7 @@ export class JwtSignerService {
     const jws = await this.signJwt(signerDID, sdPayload, {
       typ: 'vc+sd-jwt',
       ...header,
-    });
+    }, ctx);
     return [jws, ...disclosures, ''].join('~');
   }
 
@@ -339,9 +335,13 @@ export class JwtSignerService {
 
   // --- JWKS ----------------------------------------------------------------
 
-  // Public JWKs of every DID that carries a publicKeyJwk verification method.
-  // Only issuer DIDs gain ES256 keys (via signJwt), so this set stays small.
+  // Public JWKs of the keys that sign JWTs: every '#jwt-key-N' and each DID's P-256 key, which is
+  // '#key-0' for P-256 issuers (e.g. on Azure Key Vault, where no '#jwt-key-1' is ever created).
+  // Revoked keys are left out so tokens they signed stop verifying; retired keys stay for tokens already issued.
   async getJwks(): Promise<{ keys: jose.JWK[] }> {
+    const p256Keys = await this.registry.listByAlgorithm('P-256');
+    const revoked = new Set(p256Keys.filter((k) => k.status === 'REVOKED').map((k) => k.id));
+    const jwtSigningKeys = new Set(p256Keys.filter((k) => k.status !== 'REVOKED').map((k) => k.id));
     let identities: Identity[] = [];
     try {
       identities = await this.prisma.identity.findMany({
@@ -361,13 +361,10 @@ export class JwtSignerService {
         continue;
       }
       for (const vm of didDoc?.verificationMethod || []) {
-        // Only JWT-signing keys (added by ensureES256Key/generateES256Key
-        // above, kid suffix '#jwt-key-1') belong in a JWKS meant for JWS
-        // verification — a DID's base signing key (e.g. mdoc's '#key-0'
-        // EC key, or an Ed25519/RSA LD-proof key) has publicKeyJwk too in
-        // the mdoc case, but has nothing to do with what a relying party
-        // fetching this endpoint needs.
-        if (vm?.publicKeyJwk && typeof vm.id === 'string' && vm.id.endsWith('#jwt-key-1')) {
+        // Only keys that sign JWTs belong in a JWKS meant for JWS verification; other keys with a
+        // publicKeyJwk (e.g. an unregistered '#key-0') are left out.
+        if (!vm?.publicKeyJwk || typeof vm.id !== 'string' || revoked.has(vm.id)) continue;
+        if (/#jwt-key-\d+$/.test(vm.id) || jwtSigningKeys.has(vm.id)) {
           keys.push({ ...vm.publicKeyJwk, kid: vm.publicKeyJwk.kid || vm.id });
         }
       }
