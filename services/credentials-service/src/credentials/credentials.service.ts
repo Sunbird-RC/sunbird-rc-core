@@ -592,6 +592,9 @@ export class CredentialsService {
           this.statusListService.buildCredentialStatus(statusListCredential, statusListIndex);
       } catch (err) {
         this.logger.error('Error allocating status list index', err);
+        throw new InternalServerErrorException(
+          'Error allocating status list index: ' + (err?.message || err)
+        );
       }
     }
 
