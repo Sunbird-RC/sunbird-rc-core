@@ -34,7 +34,7 @@ const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) =>
     getCredentialSchema: jest.fn().mockResolvedValue({ schema: {} }),
     verifyCredentialSubject: jest.fn().mockResolvedValue({ valid: true }),
   };
-  const identity = { generateDID: jest.fn().mockResolvedValue([{ id: 'did:cred' }]) };
+  const identity = { generateIdentifier: jest.fn().mockResolvedValue([{ id: 'did:cred' }]) };
   const formatService = { signInFormat: jest.fn() };
   const service = new CredentialsService(
     prisma as any,

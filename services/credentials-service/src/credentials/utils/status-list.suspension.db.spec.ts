@@ -17,7 +17,7 @@ maybe('suspension and reinstatement against a real database', () => {
   const issuer = `did:test:c2-issuer-${Date.now()}`;
   let n = 0;
   const identity: any = {
-    generateDID: async () => [{ id: `did:test:c2-list-${Date.now()}-${n++}` }],
+    generateIdentifier: async () => [{ id: `did:test:c2-list-${Date.now()}-${n++}` }],
     signVC: async () => ({ proof: { type: 'TestProof', proofValue: 'sig' } }),
     signJwt: async (_did: any, payload: any) => `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`,
   };

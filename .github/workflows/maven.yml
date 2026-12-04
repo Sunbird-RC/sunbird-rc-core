@@ -4,10 +4,42 @@
 name: Java CI with Maven
 
 on:
+  # Same branches as ci.yml, so PRs to release branches (e.g. v2.1.1) run the Java tests too.
+  # Only when something `make test` builds or uses changes: the registry and claim service,
+  # the notification-service and metrics images (async run), the Java id-gen and encryption
+  # services (their Maven tests run in the image build), and the V1 compose stack
+  # with its imports and env files. Releases always run it (workflow_call ignores paths).
   push:
-    branches: [ main ]
+    branches: [ main, 'v*', 'release-*' ]
+    paths:
+      - 'java/**'
+      - 'services/notification-service/**'
+      - 'services/metrics/**'
+      - 'services/id-gen-service/**'
+      - 'services/encryption-service/**'
+      - 'Makefile'
+      - 'configure-dependencies.sh'
+      - 'docker-compose-v1.yml'
+      - 'imports/**'
+      - 'test_environments/**'
+      - 'build/**'
+      - '.github/workflows/maven.yml'
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'v*', 'release-*' ]
+    paths:
+      - 'java/**'
+      - 'services/notification-service/**'
+      - 'services/metrics/**'
+      - 'services/id-gen-service/**'
+      - 'services/encryption-service/**'
+      - 'Makefile'
+      - 'configure-dependencies.sh'
+      - 'docker-compose-v1.yml'
+      - 'imports/**'
+      - 'test_environments/**'
+      - 'build/**'
+      - '.github/workflows/maven.yml'
+  workflow_call:
 
 jobs:
   build:

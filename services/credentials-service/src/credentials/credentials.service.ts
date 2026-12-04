@@ -30,7 +30,7 @@ const AssertionProofPurpose = jsigs.purposes.AssertionProofPurpose;
 import {
   W3CCredential, Verifiable, DIDDocument,
   Proof, VerificationMethod
- } from 'vc.types';
+} from 'vc.types';
 import { SignResult } from './utils/credential-format.service';
 import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { resolveSelfContainedDidToJwk } from './utils/self-contained-did.util';
@@ -89,10 +89,10 @@ export class CredentialsService {
 
   async init() {
     const vc = await import('@digitalbazaar/vc');
-    const {Ed25519VerificationKey2020} = await import('@digitalbazaar/ed25519-verification-key-2020');
-    const {Ed25519Signature2020} = await import('@digitalbazaar/ed25519-signature-2020');
-    const {Ed25519VerificationKey2018} = await import('@digitalbazaar/ed25519-verification-key-2018');
-    const {Ed25519Signature2018} = await import('@digitalbazaar/ed25519-signature-2018');
+    const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
+    const { Ed25519Signature2020 } = await import('@digitalbazaar/ed25519-signature-2020');
+    const { Ed25519VerificationKey2018 } = await import('@digitalbazaar/ed25519-verification-key-2018');
+    const { Ed25519Signature2018 } = await import('@digitalbazaar/ed25519-signature-2018');
     this.map.Ed25519VerificationKey2020 = Ed25519VerificationKey2020;
     this.map.JsonWebKey2020 = Ed25519VerificationKey2020;
     this.map.Ed25519Signature2020 = Ed25519Signature2020;
@@ -131,6 +131,7 @@ export class CredentialsService {
       const res = cred.signed;
       delete res['options'];
       res['id'] = cred.id;
+      res['subject'] = cred.subject;
       return res as W3CCredential;
     }) as ReadonlyArray<W3CCredential>;
   }
@@ -145,6 +146,7 @@ export class CredentialsService {
       where: { id: id },
       select: {
         signed: true,
+        subject: true,
       },
     });
     if (!credential) {
@@ -155,6 +157,7 @@ export class CredentialsService {
     const res = credential.signed;
     delete res['options'];
     res['id'] = id;
+    res['subject'] = credential.subject;
     let template = null;
 
     switch (output.toUpperCase()) {
@@ -214,7 +217,7 @@ export class CredentialsService {
       const vm = did.verificationMethod?.find(d => (d.id === credVerificationMethod || d.id === credVerificationMethod?.id));
       const suite = await this.getSuite(vm, credToVerify?.proof?.type);
       let results;
-      if(credToVerify?.proof?.type === "RsaSignature2018") {
+      if (credToVerify?.proof?.type === "RsaSignature2018") {
         this.map.vc._checkCredential({
           credential: credToVerify
         })
@@ -238,7 +241,7 @@ export class CredentialsService {
           checkStatus: async () => ({ verified: true }),
         });
       }
-      if(!results?.verified) {
+      if (!results?.verified) {
         this.logger.error('Error in verifying credentials: ', results);
       }
 
@@ -338,11 +341,11 @@ export class CredentialsService {
       const credentialStatus = isMdoc
         ? undefined
         : tokenRef
-        ? [
+          ? [
             { type: 'TokenStatusListEntry', idx: tokenRef.idx, uri: tokenRef.uri },
             ...[].concat(w3cStatus ?? []).filter((e: any) => e?.statusPurpose === 'suspension'),
           ]
-        : w3cStatus;
+          : w3cStatus;
       const issuer = isMdoc ? undefined : tokenClaims?.iss ?? claims?.issuer?.id ?? claims?.issuer;
       const st = await this.evaluateStatus(
         credentialStatus,
@@ -376,6 +379,9 @@ export class CredentialsService {
   ) {
     try {
       const proof = vp?.proof || {};
+      if (proof.type === 'Ed25519Signature2020') {
+        return await this.verifyEd25519Presentation(vp, proof, options);
+      }
       if (proof.type !== 'JsonWebSignature2020') {
         throw new Error(`unsupported VP proof type '${proof.type}'`);
       }
@@ -397,7 +403,9 @@ export class CredentialsService {
       // simply never matches when did is undefined (the did:jwk case).
       const documentLoader = this.getDocumentLoader(did);
 
-      const jwsResult = await verifyJsonWebSignature2020(vp, publicKeyJwk, 'authentication', documentLoader);
+      const jwsResult = await verifyJsonWebSignature2020(vp, publicKeyJwk, 'authentication', documentLoader, {
+        allowMissingPurpose: true,
+      });
       if (!jwsResult.verified) {
         this.logger.error('Error in verifying presentation: ', jwsResult.error);
       }
@@ -417,6 +425,63 @@ export class CredentialsService {
       this.logger.error('Error in verifying presentation: ', e);
       return { errors: [e] };
     }
+  }
+
+  // Verifies a VP's own Ed25519Signature2020 proof from a did:jwk holder — what
+  // wallets built on the Brazil Inji SDK send (a fresh Ed25519 key per share).
+  // The holder's DID document is derived from the did:jwk itself, so the
+  // `authentication` relationship the proof purpose checks is the key the DID
+  // names and nothing else. Only the VP's proof: embedded credentials are
+  // verified separately by the caller, as on the JsonWebSignature2020 path.
+  private async verifyEd25519Presentation(
+    vp: any,
+    proof: any,
+    options?: { challenge?: string; domain?: string },
+  ) {
+    const vmId: string | undefined =
+      typeof proof.verificationMethod === 'string' ? proof.verificationMethod : proof.verificationMethod?.id;
+    const holderDid = vmId?.split('#')[0];
+    const jwk: any = resolveSelfContainedDidToJwk(holderDid);
+    if (!jwk || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519') {
+      throw new Error('Ed25519Signature2020 VP must be signed by an Ed25519 did:jwk');
+    }
+    const vm = { id: vmId, type: 'JsonWebKey2020', controller: holderDid, publicKeyJwk: jwk };
+    const didDoc: any = {
+      '@context': ['https://www.w3.org/ns/did/v1', 'https://w3id.org/security/suites/jws-2020/v1'],
+      id: holderDid,
+      verificationMethod: [vm],
+      authentication: [vmId],
+      assertionMethod: [vmId],
+    };
+    const suite = await this.getSuite(vm as any, 'Ed25519Signature2020');
+    const base = this.getDocumentLoader(didDoc);
+    const documentLoader = async (url: string) =>
+      url === vmId
+        ? { contextUrl: null, documentUrl: url, document: { '@context': 'https://w3id.org/security/suites/jws-2020/v1', ...vm } }
+        : base(url);
+
+    // Without caller options the proof's own challenge/domain are used, i.e. the
+    // signature is checked and replay is not (existing behaviour for no options).
+    const challenge = options?.challenge ?? proof.challenge;
+    const domain = options?.domain ?? proof.domain;
+    const result = await this.map.vc.verify({
+      presentation: vp,
+      challenge,
+      domain,
+      suite,
+      documentLoader,
+    });
+    const verified = Boolean(result?.presentationResult?.verified);
+    if (!verified) this.logger.error('Error in verifying presentation: ', result?.presentationResult?.results?.[0]?.error || result?.error);
+    const replay = this.checkChallengeDomain(proof, options);
+    return {
+      checks: [
+        {
+          proof: verified && replay.ok ? 'OK' : 'NOK',
+          ...(replay.checked && { replay: replay.ok ? 'OK' : 'NOK' }),
+        },
+      ],
+    };
   }
 
   // Compares LD-proof challenge/domain against caller-supplied options.
@@ -483,8 +548,8 @@ export class CredentialsService {
     const status: StatusResult = details.some((d) => d.result === 'FAILED')
       ? 'FAILED'
       : unchecked.length
-      ? 'NOT_CHECKED'
-      : 'OK';
+        ? 'NOT_CHECKED'
+        : 'OK';
     const accepted =
       status === 'OK' ||
       (status === 'NOT_CHECKED' &&
@@ -609,16 +674,16 @@ export class CredentialsService {
     // getting the credential from the db
     const stored =
       (await this.prisma.verifiableCredentials.findUnique({
-      where: {
-        id: credId,
-      },
-      select: {
-        signed: true,
-        status: true,
-        format: true,
-        enveloped: true,
-      },
-    })) as { signed: Verifiable<W3CCredential>; status: VCStatus; format?: string; enveloped?: string } | null;
+        where: {
+          id: credId,
+        },
+        select: {
+          signed: true,
+          status: true,
+          format: true,
+          enveloped: true,
+        },
+      })) as { signed: Verifiable<W3CCredential>; status: VCStatus; format?: string; enveloped?: string } | null;
 
     this.logger.debug('Fetched credntial from db to verify');
 
@@ -640,28 +705,28 @@ export class CredentialsService {
       "Ed25519Signature2018": ["Ed25519VerificationKey2018"],
       "RsaSignature2018": ["RsaVerificationKey2018"],
     };
-    if(!(signatureType in supportedSignatures)) {
+    if (!(signatureType in supportedSignatures)) {
       throw new NotFoundException("Suite for signature type not found");
     }
-    if(!supportedSignatures[signatureType].includes(verificationMethod?.type)) {
+    if (!supportedSignatures[signatureType].includes(verificationMethod?.type)) {
       throw new NotFoundException("Suite for verification type not found");
     }
-    if(!this.map[verificationMethod?.type]) await this.init();
-    if(!this.map[verificationMethod?.type]) throw new NotFoundException("Library not loaded");
+    if (!this.map[verificationMethod?.type]) await this.init();
+    if (!this.map[verificationMethod?.type]) throw new NotFoundException("Library not loaded");
     let keyPair = await this.map[verificationMethod?.type].from(verificationMethod);
-    return new this.map[signatureType]({key: keyPair});
+    return new this.map[signatureType]({ key: keyPair });
   }
 
   getDocumentLoader(didDoc: DIDDocument) {
     return jsigs.extendContextLoader(async url => {
-      if(url === didDoc?.id) {
+      if (url === didDoc?.id) {
         return {
           contextUrl: null,
           documentUrl: url,
           document: didDoc
         };
       }
-      if(DOCUMENTS[url]) {
+      if (DOCUMENTS[url]) {
         return {
           contextUrl: null,
           documentUrl: url,
@@ -723,7 +788,7 @@ export class CredentialsService {
     this.logger.debug('validated schema');
     // generate the DID for credential
     const credDID: ReadonlyArray<DIDDocument> =
-      await this.identityUtilsService.generateDID(
+      await this.identityUtilsService.generateIdentifier(
         [],
         issueRequest.method
       );
@@ -891,17 +956,17 @@ export class CredentialsService {
         // an already revoked credential changed nothing, so it adds no history
         ...(before.status !== VCStatus.REVOKED
           ? [
-              this.prisma.credentialStatusEvents.create({
-                data: {
-                  credentialId: id,
-                  action: 'REVOKE',
-                  fromStatus: before.status,
-                  toStatus: VCStatus.REVOKED,
-                  reasonCode,
-                  note,
-                },
-              }),
-            ]
+            this.prisma.credentialStatusEvents.create({
+              data: {
+                credentialId: id,
+                action: 'REVOKE',
+                fromStatus: before.status,
+                toStatus: VCStatus.REVOKED,
+                reasonCode,
+                note,
+              },
+            }),
+          ]
           : []),
       ]);
       if (
@@ -1050,11 +1115,11 @@ export class CredentialsService {
         issuer: getCreds.issuer?.id,
         AND: filteringSubject
           ? Object.keys(filteringSubject).map((key: string) => ({
-              subject: {
-                path: [key.toString()],
-                equals: filteringSubject[key],
-              },
-            }))
+            subject: {
+              path: [key.toString()],
+              equals: filteringSubject[key],
+            },
+          }))
           : [],
       },
       select: {
@@ -1107,14 +1172,14 @@ export class CredentialsService {
   async getRevocationList(
     issuerId: string,
     page = 1,
-    limit= 1000,
-  ){
+    limit = 1000,
+  ) {
     let revocationList: RevocationListDTO[]
 
     if (issuerId === "") {
       throw new InternalServerErrorException('Please provide a valid issuer ID');
     }
-    
+
     try {
       revocationList = await this.prisma.verifiableCredentials.findMany({
         where: {
@@ -1123,20 +1188,20 @@ export class CredentialsService {
         },
         select: {
           id: true,
-          tags : true,
-          issuer : true,
+          tags: true,
+          issuer: true,
           issuanceDate: true
         },
-        skip: (page -1) * limit,
+        skip: (page - 1) * limit,
         take: limit,
         orderBy: {
           issuanceDate: 'desc',
         },
-      }); 
+      });
     } catch (error) {
       this.logger.error('Error fetching RevocationList');
       throw new InternalServerErrorException('Error fetching revocationList');
     }
-    return revocationList 
+    return revocationList
   }
 }
