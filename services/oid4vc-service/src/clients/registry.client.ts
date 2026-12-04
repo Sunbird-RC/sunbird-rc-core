@@ -64,11 +64,12 @@ export class RegistryClient {
   }
 
   /**
-   * Searches one entity type. The service account's own token is used, not the
-   * holder's: a citizen's token carries the `citizen` role and the registry
-   * refuses reads with it, yet the record is legitimately needed to issue to
-   * them. Authorisation is enforced by the caller instead — a holder only ever
-   * reaches the record named by their own token's subject claim.
+   * Searches one entity type, sending no token. The registry's search endpoint
+   * does not read one: it is open to everyone unless the schema sets
+   * `enableSearch: false` (the default is true), and then refused for everyone.
+   * The holder's token is deliberately not forwarded either. Authorisation is
+   * enforced by the caller instead — a holder only ever reaches the record named
+   * by their own token's subject claim.
    */
   async search<T = Record<string, any>>(
     entity: string,
