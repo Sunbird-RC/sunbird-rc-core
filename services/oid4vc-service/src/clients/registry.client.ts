@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { loadConfig, type RelatedEntitySpec } from '../config/configuration';
 import type { ClaimSource } from '../oid4vci/registry-claims.util';
+import { AmbiguousSubjectError } from '../claims/claim-source.interface';
 
 /**
  * Reads entity records from the Sunbird RC registry.
@@ -107,6 +108,9 @@ export class RegistryClient {
     }
 
     const [subject, ...relatedRecords] = await Promise.all([
+      // Fetches two rows so a second match is detected: it means the key does not
+      // identify a single record, and picking either would issue one holder's data
+      // on another's behalf.
       this.search(
         subjectEntity,
         {
@@ -115,8 +119,11 @@ export class RegistryClient {
             ? { [subjectScopeField]: { eq: subjectScopeValue } }
             : {}),
         },
-        1,
-      ).then((rows) => rows[0]),
+        2,
+      ).then((rows) => {
+        if (rows.length > 1) throw new AmbiguousSubjectError('registry', subjectId);
+        return rows[0];
+      }),
       ...related.map((spec) =>
         this.search(spec.entity, { [subjectKey]: { eq: subjectId } })
           // An entity a deployment has not created answers 4xx. That must not
