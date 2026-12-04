@@ -845,6 +845,50 @@
 				"offline_access",
 				"microprofile-jwt"
 			]
+		},
+		{
+			"id": "2f0c6a52-5b1e-4e0a-9a53-6b3b8f0d7c11",
+			"clientId": "oid4vci-wallet",
+			"name": "OpenID4VCI wallet",
+			"description": "Sample public client for a wallet running authorization_code + PKCE against the credential issuer. Set redirectUris to the wallet's own callback and the audience mapper to the issuer's PUBLIC_URL.",
+			"surrogateAuthRequired": false,
+			"enabled": true,
+			"alwaysDisplayInConsole": false,
+			"clientAuthenticatorType": "client-secret",
+			"redirectUris": ["https://wallet.example.org/callback"],
+			"webOrigins": [],
+			"notBefore": 0,
+			"bearerOnly": false,
+			"consentRequired": false,
+			"standardFlowEnabled": true,
+			"implicitFlowEnabled": false,
+			"directAccessGrantsEnabled": false,
+			"serviceAccountsEnabled": false,
+			"publicClient": true,
+			"frontchannelLogout": false,
+			"protocol": "openid-connect",
+			"attributes": {
+				"pkce.code.challenge.method": "S256"
+			},
+			"authenticationFlowBindingOverrides": {},
+			"fullScopeAllowed": false,
+			"nodeReRegistrationTimeout": 0,
+			"protocolMappers": [
+				{
+					"id": "9d4e7c1a-3b62-4f58-8c0e-1a7d52b6e0f3",
+					"name": "credential-issuer-audience",
+					"protocol": "openid-connect",
+					"protocolMapper": "oidc-audience-mapper",
+					"consentRequired": false,
+					"config": {
+						"included.custom.audience": "http://localhost:3400",
+						"id.token.claim": "false",
+						"access.token.claim": "true"
+					}
+				}
+			],
+			"defaultClientScopes": ["web-origins", "roles", "profile", "email"],
+			"optionalClientScopes": []
 		}
 	],
 	"clientScopes": [

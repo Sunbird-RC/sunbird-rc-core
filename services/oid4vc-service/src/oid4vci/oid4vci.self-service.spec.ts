@@ -2,6 +2,7 @@ import { Oid4vciService } from './oid4vci.service';
 import { MemoryStoreService } from '../session/memory-store.service';
 import { ClaimSourceFactory } from '../claims/claim-source.factory';
 import { RegistryClaimSource } from '../claims/registry.claim-source';
+import { AmbiguousSubjectError } from '../claims/claim-source.interface';
 
 // Wallet self-service issuance: a holder signs into Keycloak from their own
 // wallet and is issued the credential for THEIR record.
@@ -340,6 +341,84 @@ describe('Oid4vciService wallet self-service issuance', () => {
     await expect(requestCredential(service)).rejects.toThrow(/CLAIM_SOURCE_MAP/);
   });
 
+  describe('subject trust checks', () => {
+    const withPayload = (extra: Record<string, any>) => {
+      const token = keycloakToken('FRM-000123');
+      return { ...token, payload: { ...token.payload, ...extra } };
+    };
+
+    it('refuses an account whose configured verified claim is not true', async () => {
+      process.env.OIDC_SUBJECT_VERIFIED_CLAIM = 'email_verified';
+      tokens.validateAccessToken.mockResolvedValue(withPayload({ email_verified: false }));
+      const service = makeService();
+
+      await expect(requestCredential(service)).rejects.toThrow(
+        /'email_verified' claim is not verified/,
+      );
+      expect(registry.subjectSources).not.toHaveBeenCalled();
+    });
+
+    it('refuses an account that has no verified claim at all', async () => {
+      process.env.OIDC_SUBJECT_VERIFIED_CLAIM = 'email_verified';
+      tokens.validateAccessToken.mockResolvedValue(withPayload({}));
+
+      await expect(requestCredential(makeService())).rejects.toThrow(/not verified/);
+    });
+
+    it('issues when the configured verified claim is true', async () => {
+      process.env.OIDC_SUBJECT_VERIFIED_CLAIM = 'email_verified';
+      tokens.validateAccessToken.mockResolvedValue(withPayload({ email_verified: true }));
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
+    });
+
+    it('does not look at the verified claim unless one is configured', async () => {
+      tokens.validateAccessToken.mockResolvedValue(withPayload({ email_verified: false }));
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
+    });
+
+    it('refuses a token without the credential scope when scope enforcement is on', async () => {
+      process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE = 'true';
+      tokens.validateAccessToken.mockResolvedValue(withPayload({ scope: 'openid profile' }));
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).rejects.toThrow(
+        /insufficient_scope.*farmer-land-holding-credential/,
+      );
+      expect(registry.subjectSources).not.toHaveBeenCalled();
+    });
+
+    it('issues when the token carries the credential scope and enforcement is on', async () => {
+      process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE = 'true';
+      tokens.validateAccessToken.mockResolvedValue(
+        withPayload({ scope: 'openid farmer-land-holding-credential' }),
+      );
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
+    });
+
+    it('ignores scope when enforcement is off (the default)', async () => {
+      tokens.validateAccessToken.mockResolvedValue(withPayload({ scope: 'openid' }));
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
+    });
+
+    it('refuses when more than one record matches the subject key', async () => {
+      tokens.validateAccessToken.mockResolvedValue(keycloakToken('FRM-000123'));
+      registry.subjectSources.mockRejectedValue(new AmbiguousSubjectError('registry', 'FRM-000123'));
+
+      await expect(requestCredential(makeService())).rejects.toThrow(
+        /credential_request_denied: more than one record matches farmerId 'FRM-000123'/,
+      );
+      expect(credentials.issue).not.toHaveBeenCalled();
+    });
+  });
+
   describe('format is derived from the credential, not assumed', () => {
     /** Republishes the one test credential under a different format list. */
     const publishAs = async (...formats: string[]) => {
@@ -371,7 +450,7 @@ describe('Oid4vciService wallet self-service issuance', () => {
 
       await requestCredential(service, { vct: 'https://issuer.example/vct/farmer' });
 
-      expect(credentials.issue.mock.calls[0][0].format).toBe('vc+sd-jwt');
+      expect(credentials.issue.mock.calls[0][0].format).toBe('dc+sd-jwt');
     });
 
     it('honours the format encoded in a <schemaId>_<format> configuration id', async () => {
@@ -384,7 +463,8 @@ describe('Oid4vciService wallet self-service issuance', () => {
         credential_configuration_id: `${SCHEMA_ID}_vc+sd-jwt`,
       });
 
-      expect(credentials.issue.mock.calls[0][0].format).toBe('vc+sd-jwt');
+      // The legacy suffix is understood on input; final 1.0 signs as dc+sd-jwt.
+      expect(credentials.issue.mock.calls[0][0].format).toBe('dc+sd-jwt');
     });
 
     it('still refuses a format the credential does not publish', async () => {

@@ -68,6 +68,7 @@ export class TokenService implements OnModuleInit {
   }
 
   async onModuleInit() {
+    void this.warnAboutProvider();
     this.issuerDid = this.config.issuerDid;
     if (!this.issuerDid) {
       // Dev convenience: auto-provision an issuer DID on first boot.
@@ -87,6 +88,37 @@ export class TokenService implements OnModuleInit {
 
   getIssuerDid(): string {
     return this.issuerDid;
+  }
+
+  /**
+   * Startup warnings for the external OIDC provider. Never throws and is not
+   * awaited, so a slow or unreachable provider cannot hold up or fail startup.
+   *
+   * PKCE itself is enforced by the provider, not by this service, so this can only
+   * warn: a provider that lists `plain` alongside `S256` still passes, and whether
+   * a given wallet client REQUIRES S256 is that client's setting at the provider.
+   */
+  private async warnAboutProvider(): Promise<void> {
+    const oidc = this.config.keycloak;
+    if (!oidc.enabled) return;
+    if (!oidc.audience) {
+      this.logger.warn(
+        'OIDC_AUDIENCE is not set: access tokens issued by the provider for ANY application are ' +
+          "accepted. Set it to this issuer's identifier and have the provider add it to the token's aud.",
+      );
+    }
+    try {
+      const res = await fetch(`${oidc.issuer}/.well-known/openid-configuration`);
+      const methods = (await res.json())?.code_challenge_methods_supported;
+      if (!Array.isArray(methods) || !methods.includes('S256')) {
+        this.logger.error(
+          `OIDC provider ${oidc.issuer} does not advertise code_challenge_methods_supported with S256: ` +
+            'authorization_code + PKCE S256 cannot work. Use a provider that supports it.',
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(`Could not check PKCE support at ${oidc.issuer}: ${err?.message ?? err}`);
+    }
   }
 
   // Mints a short-lived access token bound to an offer session.
@@ -239,6 +271,9 @@ export class TokenService implements OnModuleInit {
       grant_types_supported: ['urn:ietf:params:oauth:grant-type:pre-authorized_code'],
       response_types_supported: ['token'],
       token_endpoint_auth_methods_supported: ['none'],
+      // Tells a wallet it may redeem a pre-authorized code here with no client
+      // authentication (OpenID4VCI 1.0, authorization server metadata).
+      'pre-authorized_grant_anonymous_access_supported': true,
     };
   }
 

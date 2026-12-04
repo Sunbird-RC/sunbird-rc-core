@@ -235,6 +235,17 @@ export interface Oid4vcConfig {
     subjectClaim: string;
     /** Expected `aud`; empty accepts any audience (Keycloak's default is azp-only). */
     audience: string;
+    /**
+     * Require the access token's scope to include the requested credential's
+     * published scope. Off by default: wallets that authorise with
+     * `authorization_details` instead of `scope` carry none.
+     */
+    enforceCredentialScope: boolean;
+    /**
+     * Token claim that must be true for the subject claim to be trusted, for
+     * example `email_verified` when the registry is keyed on email. Empty: no check.
+     */
+    verifiedClaim: string;
   };
   /**
    * How the credential issuer presents itself in its own metadata
@@ -387,6 +398,8 @@ export const loadConfig = (): Oid4vcConfig => ({
     // variable it was missing.
     subjectClaim: process.env.OIDC_SUBJECT_CLAIM || process.env.KEYCLOAK_SUBJECT_CLAIM || '',
     audience: process.env.OIDC_AUDIENCE || process.env.KEYCLOAK_AUDIENCE || '',
+    enforceCredentialScope: process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE === 'true',
+    verifiedClaim: (process.env.OIDC_SUBJECT_VERIFIED_CLAIM || '').trim(),
   },
   issuerDisplay: {
     name: (process.env.ISSUER_DISPLAY_NAME || '').trim(),
