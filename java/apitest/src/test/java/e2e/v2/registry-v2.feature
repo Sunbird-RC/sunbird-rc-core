@@ -15,7 +15,52 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     * configure retry = { count: 20, interval: 3000 }
 
   Scenario: attest a record, then issue it to a wallet only while it is attested
+    # --- a credential type oid4vc-service issues from the Pupil record -----------
+    # First, because the Pupil schema's attestation policy names it.
+    Given url identityUrl
+    And path 'did/generate'
+    And request { content: [ { alsoKnownAs: ['pupil-marks-issuer'], services: [], method: 'rcw' } ] }
+    When method post
+    Then status 201
+    * def issuerDid = response[0].id
+    * def credentialName = 'Pupil Marks ' + suffix
+    Given url schemaUrl
+    And path 'credential-schema'
+    And request
+      """
+      {
+        "schema": {
+          "type": "https://w3c-ccg.github.io/vc-json-schemas/",
+          "version": "1.0.0",
+          "id": "#('pupil-marks-' + suffix)",
+          "name": "#(credentialName)",
+          "author": "#(issuerDid)",
+          "authored": "2026-01-01T00:00:00.000Z",
+          "schema": {
+            "$id": "#('PupilMarks-' + suffix)",
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "description": "A pupil's attested marks",
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "marks": { "type": "string" } },
+            "required": ["name", "marks"],
+            "additionalProperties": true
+          }
+        },
+        "tags": ["registry-v2-e2e"],
+        "status": "PUBLISHED",
+        "oid4vciConfig": { "oid4vciEnabled": true, "oid4vciFormats": ["jwt_vc_json"] }
+      }
+      """
+    When method post
+    Then status 201
+    * def credentialConfigurationId = response.schema.id
+    Given url oid4vcUrl
+    And path '.well-known/openid-credential-issuer'
+    And retry until responseStatus == 200 && response.credential_configurations_supported[credentialConfigurationId] != null
+    When method get
+
     # --- schemas -------------------------------------------------------------
+    Given url baseurl
     * def admin = call read('token.feature') { clientSecret: '**********' }
     # Created, or updated when already present, so the scenario can run again on
     # one stack (a published schema cannot be deleted).
@@ -29,7 +74,11 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     * def tutorOsid = osidOf('Tutor')
     * def pupilOsid = osidOf('Pupil')
     * karate.call('classpath:e2e/v2/save-schema.feature', { bearer: admin.bearer, schema: data.tutorSchema, osid: tutorOsid })
-    * karate.call('classpath:e2e/v2/save-schema.feature', { bearer: admin.bearer, schema: data.pupilSchema, osid: pupilOsid })
+    # The policy offers this run's credential type in a wallet once granted.
+    * def pupilDefinition = JSON.parse(data.pupilSchema.schema)
+    * pupilDefinition._osConfig.attestationPolicies[0].oid4vcCredentialConfigurationId = credentialConfigurationId
+    * def pupilSchema = { name: '#(data.pupilSchema.name)', schema: '#(JSON.stringify(pupilDefinition))', status: '#(data.pupilSchema.status)' }
+    * karate.call('classpath:e2e/v2/save-schema.feature', { bearer: admin.bearer, schema: pupilSchema, osid: pupilOsid })
     # Definitions load asynchronously; search answers once Pupil is known.
     Given path 'api/v1/Pupil/search'
     And request { filters: {} }
@@ -100,49 +149,14 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     And header Authorization = pupil.bearer
     And retry until responseStatus == 200 && published(response).length > 0
     When method get
-
-    # --- a credential type oid4vc-service issues from the Pupil record -----------
-    Given url identityUrl
-    And path 'did/generate'
-    And request { content: [ { alsoKnownAs: ['pupil-marks-issuer'], services: [], method: 'rcw' } ] }
-    When method post
-    Then status 201
-    * def issuerDid = response[0].id
-    * def credentialName = 'Pupil Marks ' + suffix
-    Given url schemaUrl
-    And path 'credential-schema'
-    And request
-      """
-      {
-        "schema": {
-          "type": "https://w3c-ccg.github.io/vc-json-schemas/",
-          "version": "1.0.0",
-          "id": "#('pupil-marks-' + suffix)",
-          "name": "#(credentialName)",
-          "author": "#(issuerDid)",
-          "authored": "2026-01-01T00:00:00.000Z",
-          "schema": {
-            "$id": "#('PupilMarks-' + suffix)",
-            "$schema": "https://json-schema.org/draft/2019-09/schema",
-            "description": "A pupil's attested marks",
-            "type": "object",
-            "properties": { "name": { "type": "string" }, "marks": { "type": "string" } },
-            "required": ["name", "marks"],
-            "additionalProperties": true
-          }
-        },
-        "tags": ["registry-v2-e2e"],
-        "status": "PUBLISHED",
-        "oid4vciConfig": { "oid4vciEnabled": true, "oid4vciFormats": ["jwt_vc_json"] }
-      }
-      """
-    When method post
-    Then status 201
-    * def credentialConfigurationId = response.schema.id
-    Given url oid4vcUrl
-    And path '.well-known/openid-credential-issuer'
-    And retry until responseStatus == 200 && response.credential_configurations_supported[credentialConfigurationId] != null
-    When method get
+    # The granted entry carries a wallet offer: authorization_code only, so it
+    # holds no claims and no code that redeems a credential without signing in.
+    * def offerLink = published(response)[0]._osCredentialOffer
+    * match offerLink == '#regex openid-credential-offer://\\?credential_offer=.+'
+    * def offer = JSON.parse(java.net.URLDecoder.decode(offerLink.substring(offerLink.indexOf('=') + 1), 'UTF-8'))
+    * match offer.credential_configuration_ids == [ '#(credentialConfigurationId)' ]
+    * match offer.grants.authorization_code == '#object'
+    * match offer.grants contains { 'urn:ietf:params:oauth:grant-type:pre-authorized_code': '#notpresent' }
 
     # One wallet request: nonce, proof, credential. Returns the response.
     * def wallet = new Wallet()
