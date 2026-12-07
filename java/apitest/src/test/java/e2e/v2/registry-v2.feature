@@ -123,6 +123,19 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     And match response.status == 'ISSUED'
     And match response.checks[0] contains { proof: 'OK', revoked: 'OK' }
 
+    # One wallet request: nonce, proof, credential. Returns the response.
+    * def wallet = new Wallet()
+    * def requestCredential =
+      """
+      function(bearer) {
+        var nonce = karate.http(oid4vcUrl + '/oid4vc/nonce').post({}).body.c_nonce;
+        return karate.http(oid4vcUrl + '/oid4vc/credential')
+          .header('Authorization', bearer)
+          .post({ credential_configuration_id: credentialConfigurationId,
+                  proof: { proof_type: 'jwt', jwt: wallet.proof(oid4vcAudience, nonce) } });
+      }
+      """
+
     # --- the pupil asks for their marks to be attested; the tutor grants it --------
     Given url baseurl
     And path 'api/v1/send'
@@ -131,6 +144,10 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     When method post
     Then status 200
     * def attestationId = response.result.attestationOSID
+    # While the request is pending, the pupil's own record is refused.
+    * def pending = requestCredential(pupil.bearer)
+    * match pending.status == 400
+    * match pending.body.message contains 'not been approved'
     Given path 'api/v1/Tutor/claims'
     And header Authorization = tutor.bearer
     And retry until responseStatus == 200 && karate.filter(response.content, function(c){ return c.entityId == pupilId }).length > 0
@@ -157,19 +174,6 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     * match offer.credential_configuration_ids == [ '#(credentialConfigurationId)' ]
     * match offer.grants.authorization_code == '#object'
     * match offer.grants contains { 'urn:ietf:params:oauth:grant-type:pre-authorized_code': '#notpresent' }
-
-    # One wallet request: nonce, proof, credential. Returns the response.
-    * def wallet = new Wallet()
-    * def requestCredential =
-      """
-      function(bearer) {
-        var nonce = karate.http(oid4vcUrl + '/oid4vc/nonce').post({}).body.c_nonce;
-        return karate.http(oid4vcUrl + '/oid4vc/credential')
-          .header('Authorization', bearer)
-          .post({ credential_configuration_id: credentialConfigurationId,
-                  proof: { proof_type: 'jwt', jwt: wallet.proof(oid4vcAudience, nonce) } });
-      }
-      """
 
     # --- wallet login issues the attested record ---------------------------------
     * def issued = requestCredential(pupil.bearer)
