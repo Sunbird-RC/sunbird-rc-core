@@ -84,6 +84,15 @@ Feature: Registry on the V2 stack, from an attested record to a credential in a 
     And request { filters: {} }
     And retry until responseStatus == 200
     When method post
+    # Signing a Pupil looks up its credential schema by tag. credential-schema
+    # caches that lookup for a few seconds, and the registry looked it up (and
+    # found none) just before creating it, so wait until the lookup sees it.
+    Given url schemaUrl
+    And path 'credential-schema'
+    And param tags = 'Pupil'
+    And retry until responseStatus == 200 && response.length > 0
+    When method get
+    Given url baseurl
 
     # --- an attestor and two pupils --------------------------------------------
     * def tutorMobile = '81' + suffix
