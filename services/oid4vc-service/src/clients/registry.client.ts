@@ -7,8 +7,9 @@ import type { ClaimSource } from '../oid4vci/registry-claims.util';
 
 /**
  * Attestation state of an approved entry. The registry moves an entry from
- * PUBLISHED to INVALID when the record is edited through its update endpoints,
- * but does so in the background after the edit is saved.
+ * PUBLISHED to INVALID when the record is edited through its PUT update
+ * endpoints, but does so in the background after the edit is saved. Edits
+ * through POST /api/v1/{entity}/{id}/{property} do not cancel approvals.
  */
 const ATTESTED = 'PUBLISHED';
 

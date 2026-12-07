@@ -49,9 +49,10 @@ export interface RegistrySources {
    * What it checks: the record has an entry in state PUBLISHED for each listed
    * policy. What it does not: that the claims issued are the approved values.
    * The credential is built from the record's current fields, which may include
-   * fields outside the policy; and the registry cancels approvals in the
-   * background after an edit, so for a moment after one the edited record can
-   * still show PUBLISHED.
+   * fields outside the policy; the registry cancels approvals in the
+   * background after a PUT edit, so for a moment after one the edited record
+   * can still show PUBLISHED; and an edit through
+   * POST /api/v1/{entity}/{id}/{property} does not cancel them at all.
    */
   requiredAttestations: RequiredAttestations;
 }

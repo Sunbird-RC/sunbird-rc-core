@@ -305,6 +305,7 @@ claims satisfy exactly what the verifier asked for via DCQL.
 | `OIDC_AUDIENCE` | *(blank)* | require this value in the `aud` of provider access tokens (authorization code flow). Unset accepts tokens issued for any application and logs a startup warning. Set it to `PUBLIC_URL` and add the audience at the provider. |
 | `OIDC_ENFORCE_CREDENTIAL_SCOPE` | `false` | require the token's `scope` to include the requested credential's scope (the `scope` published in issuer metadata). Leave off for wallets that authorise with `authorization_details`. |
 | `OIDC_SUBJECT_VERIFIED_CLAIM` | *(blank)* | token claim that must be `true` before the subject claim is trusted, e.g. `email_verified` when records are keyed on email |
+| `REGISTRY_REQUIRED_ATTESTATIONS` | *(blank → off)* | wallet-login issuance from the registry only for records whose listed attestations are approved, e.g. `Pupil.marksAttestation` — see §4.1.2 |
 
 #### 4.1.1 Keycloak bearer auth on offer creation
 
@@ -411,6 +412,35 @@ at creation time. `oid4vc-service` signs each credential using that schema's
 own `author` DID (falling back to `ISSUER_DID` only if the schema has none) —
 so different schemas can be issued by different identities without a
 redeploy.
+
+#### 4.1.2 Issue only from attested records
+
+`REGISTRY_REQUIRED_ATTESTATIONS` is a comma-separated list of
+`Entity.policy` entries. When wallet login builds a credential from a registry
+record of a listed entity, the record must hold an entry in state `PUBLISHED`
+in each listed attestation policy array; otherwise the request is refused with
+`credential_request_denied`. Related records of a listed entity that are not
+approved are skipped. A malformed entry, or an entity that is neither the
+subject entity nor a related one, stops the service at startup. Unset, records
+are issued from as they stand, as before this setting existed.
+
+What it does not guarantee:
+
+- **It checks approval state, not values.** The credential is built from the
+  record's current fields, including any outside the policy.
+- **It applies per entity**, to every registry-backed credential type for that
+  entity, not per credential type.
+- **It relies on the registry cancelling approvals after an edit**, and the
+  registry does not always do so in time, or at all:
+  - edits through `PUT /api/v1/{entity}/{id}` and
+    `PUT /api/v1/{entity}/{id}/{property}` move `PUBLISHED` entries to
+    `INVALID`, but in the background, so for a moment after such an edit the
+    record can still be issued from;
+  - edits through `POST /api/v1/{entity}/{id}/{property}` (adding or
+    replacing a property) do not cancel approvals at all.
+
+  A registry-made offer (`_osCredentialOffer`, §1) also stays on an entry
+  after it becomes `INVALID`; with this setting on, using it is refused.
 
 ### 4.2 `identity-service`
 
