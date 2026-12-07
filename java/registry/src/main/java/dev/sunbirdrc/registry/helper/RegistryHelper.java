@@ -88,6 +88,7 @@ import static dev.sunbirdrc.registry.middleware.util.OSSystemFields.*;
 public class RegistryHelper {
     private static final String SIGNED_HASH = "signedHash";
     private static final String ATTESTED_DATA = "attestedData";
+    private static final String CREDENTIAL_OFFER = "credentialOffer";
     private static final String CLAIM_ID = "claimId";
     private static final String ATTESTATION_RESPONSE = "attestationResponse";
     public static String ROLE_ANONYMOUS = "anonymous";
@@ -629,17 +630,19 @@ public class RegistryHelper {
                             ATTESTED_DATA,
                             value
                     );
-
-                    // Optional, flag-gated wallet-offer hook for attestation-driven
-                    // issuance (fail-open — never blocks the claim grant).
-                    if (oid4vciService != null && oid4vciService.isEnabled()) {
-                        oid4vciService.createOfferSafely(title, response);
-                    }
                 } else {
                     metaData.put(
                             ATTESTED_DATA,
                             pluginResponseMessage.getResponse()
                     );
+                }
+                // Optional, flag-gated wallet offer, stored on the granted entry
+                // (fail-open: the grant goes ahead without one).
+                if (oid4vciService != null && oid4vciService.isEnabled()) {
+                    String offer = oid4vciService.createAuthorizationCodeOffer(attestationPolicy.getOid4vcCredentialConfigurationId());
+                    if (offer != null) {
+                        metaData.put(CREDENTIAL_OFFER, offer);
+                    }
                 }
                 skipSignature = false;
                 break;

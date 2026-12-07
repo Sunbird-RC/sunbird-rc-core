@@ -81,16 +81,20 @@ points:
 
 | Hook | File | Trigger |
 |---|---|---|
-| Entity create/update | `RegistryServiceImpl.java` (`generateCredentials()`) | Fires on both `addEntity()` and `updateEntity()` |
-| Claim grant / attestation | `RegistryHelper.java` (`updateState()`, `GRANT_CLAIM` branch) | Fires when an attestation is granted with a `credentialTemplate` |
+| Attestation grant | `RegistryHelper.java` (`updateState()`, `GRANT_CLAIM` branch) | Fires when an attestation is granted and its policy sets `oid4vcCredentialConfigurationId` |
 
-Both delegate to `java/registry/.../service/OID4VCIService.java`, gated by
+It delegates to `java/registry/.../service/OID4VCIService.java`, gated by
 `oid4vc.enabled` and `oid4vc.offerUrl` (see [§4](#4-configuration-reference)).
-The `credential_configuration_id` passed is the entity's `vertexLabel` (e.g.
-`"Teacher"`) for the create/update hook, or `"<sourceEntity>_<policyName>"`
-for the claim-grant hook — this **must exactly match** the corresponding
-`credential-schema` record's `name` (or its `schemaId`, see
-[§4](#4-configuration-reference)), or offer creation 404s.
+The registry asks for an `authorization_code` offer for the policy's
+`oid4vcCredentialConfigurationId` (a credential-schema id this service serves)
+and stores it on the granted attestation entry as `_osCredentialOffer`: an
+`openid-credential-offer://?credential_offer=…` link carrying the offer by
+value, so it does not expire with the offer session. The offer holds no claims
+and no pre-authorized code; the holder signs in and the credential is built
+from their registry record at that moment, so `REGISTRY_REQUIRED_ATTESTATIONS`
+still applies. Saving a record makes no offer. If the offer cannot be made
+(service down, unknown credential type), the grant goes ahead without one and
+the registry logs a `WARN`.
 
 ---
 
@@ -375,8 +379,8 @@ would restart-loop the container and take the wallet-facing routes with it:
 ```
 
 > **Known gap: the Java registry caller does not send a token.**
-> `OID4VCIService.createOfferSafely` posts to this endpoint with no
-> `Authorization` header, and it is `@Async` + fail-open — so with
+> `OID4VCIService.createAuthorizationCodeOffer` posts to this endpoint with no
+> `Authorization` header, and it is fail-open — so with
 > `ENABLE_AUTH=true` **and** `oid4vc_enabled=true`, registry-triggered offers
 > stop working and the only symptom is a `WARN` in the registry log. The default
 > stack is unaffected because `oid4vc.enabled` defaults to `false` (§4.5). Turning
@@ -463,11 +467,11 @@ Per-schema OID4VCI opt-in is set via the schema payload's `oid4vciConfig`:
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `oid4vc_enabled` | `false` | turns on the offer-creation hooks |
+| `oid4vc_enabled` | `false` | turns on the attestation-grant offer hook |
 | `oid4vc_offer_url` | `http://localhost:3400/oid4vc/offer` | must be the container/network-reachable URL, e.g. `http://oid4vc-service:3400/oid4vc/offer` |
 
 > **Incompatible with `ENABLE_AUTH=true` on oid4vc-service.**
-> `OID4VCIService.createOfferSafely` sends no `Authorization` header and
+> `OID4VCIService.createAuthorizationCodeOffer` sends no `Authorization` header and
 > swallows failures, so the offers would stop being created with nothing but a
 > `WARN` in the registry log to show for it. Run one or the other until that
 > caller learns to fetch a `client_credentials` token. See §4.1.1.
@@ -873,7 +877,7 @@ content) for wallets to verify the template hasn't been tampered with. When
   `/token`, `/credential`, `/nonce`, `/deferred`, `/notification`, `/vp/*`)
   must stay public; the guard already exempts them.
 
-  Note the Java registry's `OID4VCIService.createOfferSafely` sends no bearer
+  Note the Java registry's `OID4VCIService.createAuthorizationCodeOffer` sends no bearer
   token and fails open, so `ENABLE_AUTH=true` together with
   `oid4vc_enabled=true` silently stops registry-triggered offers. See the
   callout in §4.1.1.
