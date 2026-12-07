@@ -9,6 +9,7 @@ Known gaps and accepted exceptions are in [EXCEPTIONS.md](EXCEPTIONS.md).
 | Check | Where | Runs on | Blocks |
 |---|---|---|---|
 | Registry (Java) Karate e2e, V1 stack | `.github/workflows/maven.yml` (`make test`) | PR/push to `main`, `v*`, `release-*` that touch `java/`, the Java services, notification-service, metrics or the V1 stack files (see `paths` in the workflow); release (always) | PR, release |
+| Registry Karate e2e, V2 stack: signing through credentials-service, attestation through claim-ms, wallet issuance of an attested record through oid4vc-service | `maven.yml` (`make test-v2`, after `make test`) | same as above, plus `docker-compose.yml` and `services/oid4vc-service/` | PR, release |
 | Node build + unit tests: identity-service, oid4vc-service | `.github/workflows/ci.yml` `node-unit` | PR/push to `main`, `v*`, `release-*`; release | PR, release |
 | Node build: credential-schema, credentials-service | `ci.yml` `node-unit` | same | PR, release |
 | Integration tests (Postgres + Vault + identity-service): identity-service, credential-schema, credentials-service | `ci.yml` `node-integration` (`make -C services/<svc> test`) | same | PR, release |
@@ -42,10 +43,11 @@ Release work currently lands on the release branch first (`v2.1.1` is ahead of `
 
 ```sh
 make test-services          # V2 integration tests, needs docker-compose
+make build test-v2          # registry on the V2 stack (Karate, java/apitest/src/test/java/e2e/v2)
 make build scan-images      # build every image, then scan it (needs trivy)
 ```
 
-`make test-services` binds ports 3332, 3333 and 8200. Stop any local stack that uses them first.
+`make test-services` binds ports 3332, 3333 and 8200, and `make test-v2` the ports of `docker-compose.yml`. Stop any local stack that uses them first.
 
 ## Standards conformance suites
 
