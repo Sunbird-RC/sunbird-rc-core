@@ -77,6 +77,12 @@ describe('TokenService', () => {
   });
 
   describe('validateAccessToken', () => {
+    // The service routes on the token's (unverified) `iss` before verifying, so
+    // the bearer value must be a decodable JWT. Signature checking is mocked via
+    // identity.verifyJwt, so the signature segment is a placeholder.
+    const bearer = (claims: Record<string, unknown>) =>
+      `Bearer e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`;
+
     function makeService() {
       const service = new TokenService(identity);
       return service;
@@ -98,15 +104,15 @@ describe('TokenService', () => {
       const payload = { exp: Math.floor(Date.now() / 1000) + 100, iss: 'https://issuer.example' };
       identity.verifyJwt.mockResolvedValue({ verified: true, payload });
 
-      const result = await service.validateAccessToken('Bearer sometoken');
-      expect(result).toBe(payload);
+      const result = await service.validateAccessToken(bearer(payload));
+      expect(result).toEqual({ payload, source: 'preauth' });
     });
 
     it('throws UnauthorizedException("Invalid access token") when verified:false', async () => {
       const service = makeService();
       identity.verifyJwt.mockResolvedValue({ verified: false, error: 'bad sig' });
 
-      await expect(service.validateAccessToken('Bearer sometoken')).rejects.toThrow(
+      await expect(service.validateAccessToken(bearer({ iss: 'https://issuer.example' }))).rejects.toThrow(
         'Invalid access token',
       );
     });
@@ -118,7 +124,7 @@ describe('TokenService', () => {
         payload: { exp: Math.floor(Date.now() / 1000) - 100, iss: 'https://issuer.example' },
       });
 
-      await expect(service.validateAccessToken('Bearer sometoken')).rejects.toThrow(
+      await expect(service.validateAccessToken(bearer({ iss: 'https://issuer.example' }))).rejects.toThrow(
         'Invalid access token',
       );
     });
@@ -130,7 +136,7 @@ describe('TokenService', () => {
         payload: { exp: Math.floor(Date.now() / 1000) + 100, iss: 'https://someone-else.example' },
       });
 
-      await expect(service.validateAccessToken('Bearer sometoken')).rejects.toThrow(
+      await expect(service.validateAccessToken(bearer({ iss: 'https://issuer.example' }))).rejects.toThrow(
         'Invalid access token',
       );
     });

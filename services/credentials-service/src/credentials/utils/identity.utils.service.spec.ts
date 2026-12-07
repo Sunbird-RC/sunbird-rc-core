@@ -147,5 +147,78 @@ describe('IdentityUtilsService', () => {
       axiosRef.post.mockRejectedValue(new Error('error'));
       await expect(service.generateDID([])).rejects.toThrow('Error generating DID');
     });
+
+    it('asks for a key pair by default', async () => {
+      axiosRef.post.mockResolvedValue({ data: [{ id: 'did:rcw:new-1' }] });
+      await service.generateDID(['issuer']);
+      expect(axiosRef.post.mock.calls[0][1].content[0]).toMatchObject({ method: 'rcw', withKey: true });
+    });
+  });
+
+  describe('generateIdentifier', () => {
+    const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+    afterEach(() => delete process.env.RESOLVABLE_CREDENTIAL_IDS);
+
+    it.each([[undefined, 'rcw'], ['', 'rcw'], [' custom ', 'custom']])('mints did:<method>:<uuid> locally for method %p', async (method, expected) => {
+      const [doc] = await service.generateIdentifier([], method as any);
+      expect(doc.id).toMatch(new RegExp(`^did:${expected}:${UUID}$`));
+      expect(axiosRef.post).not.toHaveBeenCalled();
+    });
+
+    it('asks identity-service for a keyless DID when RESOLVABLE_CREDENTIAL_IDS=true', async () => {
+      process.env.RESOLVABLE_CREDENTIAL_IDS = 'true';
+      axiosRef.post.mockResolvedValue({ data: [{ id: 'did:rcw:new-1' }] });
+      const result = await service.generateIdentifier(['status list']);
+      expect(result).toEqual([{ id: 'did:rcw:new-1' }]);
+      expect(axiosRef.post.mock.calls[0][1].content[0]).toMatchObject({ alsoKnownAs: ['status list'], method: 'rcw', withKey: false });
+    });
+
+    it('always creates did:web ids in identity-service, without a key', async () => {
+      axiosRef.post.mockResolvedValue({ data: [{ id: 'did:web:example.com:1' }] });
+      await service.generateIdentifier([], 'web');
+      expect(axiosRef.post.mock.calls[0][1].content[0]).toMatchObject({ method: 'web', withKey: false });
+    });
+  });
+});
+
+describe('IdentityUtilsService — dropped connections to identity-service', () => {
+  // A pooled keep-alive connection can be closed by identity-service just as it
+  // is reused; the request then fails with "socket hang up" (ECONNRESET) though
+  // nothing is wrong. Seen live: issuance failed once with "Error generating DID".
+  const axios = require('axios');
+  const dropped = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+
+  function serviceWith(outcomes: Array<'drop' | 'ok' | 500>) {
+    const calls: string[] = [];
+    const adapter = async (config: any) => {
+      calls.push(config.url);
+      const next = outcomes.shift();
+      if (next === 'drop') throw Object.assign(dropped(), { config });
+      const status = next === 500 ? 500 : 200;
+      const response = { data: [{ id: 'did:rcw:1' }], status, statusText: '', headers: {}, config };
+      if (status >= 400) throw Object.assign(new Error('Request failed with status code 500'), { config, response });
+      return response;
+    };
+    process.env.IDENTITY_BASE_URL = 'http://identity:3332';
+    const service = new IdentityUtilsService({ axiosRef: axios.create({ adapter }) } as any);
+    return { service, calls };
+  }
+
+  it('retries once after a dropped connection, and succeeds', async () => {
+    const { service, calls } = serviceWith(['drop', 'ok']);
+    await expect(service.generateDID(['x'])).resolves.toEqual([{ id: 'did:rcw:1' }]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('gives up after one retry', async () => {
+    const { service, calls } = serviceWith(['drop', 'drop', 'ok']);
+    await expect(service.generateDID(['x'])).rejects.toThrow('Error generating DID');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not retry an HTTP error from identity-service', async () => {
+    const { service, calls } = serviceWith([500, 'ok']);
+    await expect(service.generateDID(['x'])).rejects.toThrow('Error generating DID');
+    expect(calls).toHaveLength(1);
   });
 });
