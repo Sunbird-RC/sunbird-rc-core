@@ -29,7 +29,7 @@ describe('statusListTokenUri', () => {
     process.env.CREDENTIAL_SERVICE_BASE_URL = 'http://credential:3000';
 
     expect(statusListTokenUri(listId)).toBe(
-      'https://credentials.example.com/credentials/status-list/did:rcw:list-1/token'
+      'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token'
     );
   });
 
@@ -38,7 +38,7 @@ describe('statusListTokenUri', () => {
       'https://credentials.example.com';
 
     expect(statusListTokenUri(listId)).toBe(
-      'https://credentials.example.com/credentials/status-list/did:rcw:list-1/token'
+      'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token'
     );
   });
 
@@ -47,7 +47,21 @@ describe('statusListTokenUri', () => {
     process.env.CREDENTIAL_SERVICE_BASE_URL = 'http://credential:3000';
 
     expect(statusListTokenUri(listId)).toBe(
-      'http://credential:3000/credentials/status-list/did:rcw:list-1/token'
+      'http://credential:3000/credentials/status-list/did%3Arcw%3Alist-1/token'
+    );
+  });
+
+  it('percent-encodes the list id so it stays a single path segment', () => {
+    process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://c.example.com';
+
+    expect(statusListTokenUri('a/b?c')).toBe(
+      'https://c.example.com/credentials/status-list/a%2Fb%3Fc/token'
+    );
+  });
+
+  it('throws instead of emitting undefined/... when no base URL is set', () => {
+    expect(() => statusListTokenUri(listId)).toThrow(
+      /CREDENTIAL_SERVICE_PUBLIC_URL/
     );
   });
 });

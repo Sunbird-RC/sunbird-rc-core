@@ -1,6 +1,6 @@
 import { inflateSync } from 'zlib';
 import { RevocationListImpl } from '../../revocation-list/revocation-list.impl';
-import { StatusListService } from './status-list.service';
+import { StatusListService, parseStatusListTtl } from './status-list.service';
 
 // allocateIndex() tests use a real-ish CAS loop with mocked prisma — unchanged.
 describe('StatusListService — allocateIndex', () => {
@@ -222,12 +222,25 @@ describe('StatusListService — getStatusListCredential', () => {
   it('returns signed credential when found', async () => {
     const prisma = {
       verifiableCredentials: {
-        findUnique: jest.fn().mockResolvedValue({ signed: { id: 'list-1', proof: {} } }),
+        findUnique: jest.fn().mockResolvedValue({ type: ['VerifiableCredential', 'RevocationList2020Credential'], signed: { id: 'list-1', proof: {} } }),
       },
     };
     const service = new StatusListService(prisma as any, {} as any, {} as any);
     const result = await service.getStatusListCredential('list-1');
     expect(result).toEqual({ id: 'list-1', proof: {} });
+  });
+
+  it('returns null for a credential that is not a status list', async () => {
+    const prisma = {
+      verifiableCredentials: {
+        findUnique: jest.fn().mockResolvedValue({
+          type: ['VerifiableCredential', 'ProofOfAge'],
+          signed: { id: 'cred-1', credentialSubject: { name: 'private' } },
+        }),
+      },
+    };
+    const service = new StatusListService(prisma as any, {} as any, {} as any);
+    expect(await service.getStatusListCredential('cred-1')).toBeNull();
   });
 
   it('returns null when not found', async () => {
@@ -260,6 +273,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
     const row: any = {
       id: listId,
       issuer,
+      type: ['VerifiableCredential', 'RevocationList2020Credential'],
       subject: {
         id: listId,
         type: 'RevocationList2020',
@@ -342,7 +356,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
     // Token claims per the maintainer's spec.
     expect(payload.iss).toBe(issuer);
     expect(payload.sub).toBe(
-      `https://credentials.example.com/credentials/status-list/${listId}/token`
+      `https://credentials.example.com/credentials/status-list/${encodeURIComponent(listId)}/token`
     );
     expect(payload.ttl).toBe(300);
     expect(payload.exp - payload.iat).toBe(24 * 60 * 60);
@@ -362,7 +376,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
       // sub must match the status.status_list.uri in issued credentials:
       // the public URL, not the base URL configured for this suite.
       expect(payloadOf(result.token).sub).toBe(
-        `https://public.example.com/credentials/status-list/${listId}/token`
+        `https://public.example.com/credentials/status-list/${encodeURIComponent(listId)}/token`
       );
     } finally {
       delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
@@ -372,5 +386,45 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
   it('returns null for an unknown status list', async () => {
     const { service } = await makeService();
     expect(await service.getStatusListToken('did:rcw:unknown')).toBeNull();
+  });
+
+  it('reuses the signed token within the ttl and drops it on revoke', async () => {
+    const { service, signJwt } = await makeService();
+    const first = await service.getStatusListToken(listId);
+    const second = await service.getStatusListToken(listId);
+    expect(second).toBe(first);
+    expect(signJwt).toHaveBeenCalledTimes(1);
+
+    await service.setRevoked(listId, 5, issuer);
+    const third = await service.getStatusListToken(listId);
+    expect(third.token).not.toBe(first.token);
+    expect(signJwt).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not sign a token for a row that is not a status list', async () => {
+    const { service, signJwt } = await makeService();
+    const prisma: any = (service as any).prisma;
+    prisma.verifiableCredentials.findUnique.mockResolvedValue({
+      id: 'cred-1',
+      issuer,
+      type: ['VerifiableCredential', 'ProofOfAge'],
+      subject: { encodedList: 'looks-like-a-list' },
+    });
+    expect(await service.getStatusListToken('cred-1')).toBeNull();
+    expect(signJwt).not.toHaveBeenCalled();
+  });
+});
+
+describe('parseStatusListTtl', () => {
+  it.each([
+    [undefined, 300],
+    ['', 300],
+    ['abc', 300],
+    ['-5', 300],
+    ['1.5', 300],
+    ['0', 0],
+    ['60', 60],
+  ])('%p -> %p', (raw, expected) => {
+    expect(parseStatusListTtl(raw as string | undefined)).toBe(expected);
   });
 });

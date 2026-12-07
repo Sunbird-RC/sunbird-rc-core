@@ -10,7 +10,15 @@ const LIST_LENGTH = Number(process.env.STATUS_LIST_LENGTH) || 100000;
 // How long a verifier may cache a status list token before re-fetching
 // (surfaced as the token's `ttl` claim and the response's Cache-Control
 // max-age). A revocation reaches verifiers within this window.
-const STATUS_LIST_TTL = Number(process.env.STATUS_LIST_TTL) || 300;
+// STATUS_LIST_TTL=0 is honoured (no caching); only an unset, empty or
+// invalid value falls back to 300.
+export function parseStatusListTtl(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 300;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : 300;
+}
+const STATUS_LIST_TTL = parseStatusListTtl(process.env.STATUS_LIST_TTL);
+const STATUS_LIST_VC_TYPE = 'RevocationList2020Credential';
 // A fetched token stays valid for 24h (`exp` = `iat` + 24h) so an old
 // token cannot be replayed forever; verifiers are still expected to
 // re-fetch after `ttl`.
@@ -25,6 +33,10 @@ const STATUS_LIST_TOKEN_EXP_SECONDS = 24 * 60 * 60;
 @Injectable()
 export class StatusListService {
   private logger = new Logger(StatusListService.name);
+  // Signed status list tokens by list id, reused for `ttl` so verifier
+  // traffic does not cost one decode + one signature per request. Per
+  // instance: a revocation handled by another instance shows within `ttl`.
+  private tokenCache = new Map<string, { value: { token: string; ttl: number }; expires: number }>();
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -121,6 +133,7 @@ export class StatusListService {
           signed: skeleton as object,
         },
       });
+      this.tokenCache.delete(statusListCredential);
     } catch (err) {
       this.logger.error('Error setting revocation bit', err);
       throw new InternalServerErrorException('Error updating status list');
@@ -213,7 +226,8 @@ export class StatusListService {
 
   async getStatusListCredential(id: string) {
     const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id } });
-    if (!listVc) return null;
+    // Public route: serve status list credentials only, never other rows.
+    if (!listVc || !listVc.type?.includes(STATUS_LIST_VC_TYPE)) return null;
     return listVc.signed;
   }
 
@@ -225,10 +239,13 @@ export class StatusListService {
   async getStatusListToken(
     id: string
   ): Promise<{ token: string; ttl: number } | null> {
+    const cached = this.tokenCache.get(id);
+    if (cached && cached.expires > Date.now()) return cached.value;
     const listVc = await this.prisma.verifiableCredentials.findUnique({
       where: { id },
     });
-    if (!listVc) return null;
+    // The token is signed with the issuer's key: sign status lists only.
+    if (!listVc || !listVc.type?.includes(STATUS_LIST_VC_TYPE)) return null;
     const encodedList = (listVc.subject as any)?.encodedList;
     if (!encodedList) return null;
     const decoded = await this.rl.decodeList({ encodedList });
@@ -248,6 +265,10 @@ export class StatusListService {
     const token = await this.identityUtilsService.signJwt(issuer, payload, {
       typ: 'statuslist+jwt',
     });
-    return { token, ttl: STATUS_LIST_TTL };
+    const value = { token, ttl: STATUS_LIST_TTL };
+    if (STATUS_LIST_TTL > 0) {
+      this.tokenCache.set(id, { value, expires: Date.now() + STATUS_LIST_TTL * 1000 });
+    }
+    return value;
   }
 }

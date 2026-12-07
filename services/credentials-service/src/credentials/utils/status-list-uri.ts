@@ -17,5 +17,12 @@ export function statusListTokenUri(statusListCredential: string): string {
   const baseUrl =
     process.env.CREDENTIAL_SERVICE_PUBLIC_URL ||
     process.env.CREDENTIAL_SERVICE_BASE_URL;
-  return `${baseUrl}/credentials/status-list/${statusListCredential}/token`;
+  if (!baseUrl) {
+    // A uri signed into a credential cannot be corrected later, so refuse
+    // to build one rather than emit `undefined/...`.
+    throw new Error(
+      'CREDENTIAL_SERVICE_PUBLIC_URL (or CREDENTIAL_SERVICE_BASE_URL) must be set to build the status list token uri'
+    );
+  }
+  return `${baseUrl}/credentials/status-list/${encodeURIComponent(statusListCredential)}/token`;
 }

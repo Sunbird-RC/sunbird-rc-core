@@ -115,6 +115,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
     });
 
     it('includes credentialStatus as a plaintext claim when present', async () => {
+      process.env.CREDENTIAL_SERVICE_BASE_URL = 'https://credentials.example.com';
       const status = {
         id: 'did:rcw:list-1#5',
         type: 'RevocationList2020Status',
@@ -129,6 +130,33 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
 
       expect(payloadOf().credentialStatus).toEqual(status);
       expect(signSdJwt.mock.calls[0][2]).not.toContain('credentialStatus');
+      delete process.env.CREDENTIAL_SERVICE_BASE_URL;
+    });
+
+    it('does not let a subject claim overwrite status or credentialStatus', async () => {
+      process.env.CREDENTIAL_SERVICE_BASE_URL = 'https://credentials.example.com';
+      const status = {
+        id: 'did:rcw:list-1#5',
+        type: 'RevocationList2020Status',
+        revocationListIndex: '5',
+        revocationListCredential: 'did:rcw:list-1',
+      };
+      await (service as any).signSdJwtVc(
+        credential({
+          credentialStatus: status,
+          credentialSubject: {
+            id: 'did:example:s',
+            status: 'forged',
+            credentialStatus: 'forged',
+          },
+        }),
+        { id: 'did:rcw:issuer-1' },
+        {}
+      );
+
+      expect(payloadOf().credentialStatus).toEqual(status);
+      expect(payloadOf().status.status_list.idx).toBe(5);
+      delete process.env.CREDENTIAL_SERVICE_BASE_URL;
     });
 
     it('omits credentialStatus claim when absent', async () => {
@@ -158,7 +186,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
       expect(payloadOf().status).toEqual({
         status_list: {
           idx: 5,
-          uri: 'https://credentials.example.com/credentials/status-list/did:rcw:list-1/token',
+          uri: 'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token',
         },
       });
       // Plaintext like credentialStatus: never selectively disclosable.
@@ -187,7 +215,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
       expect(payloadOf().status).toEqual({
         status_list: {
           idx: 5,
-          uri: 'https://credentials.example.com/credentials/status-list/did:rcw:list-1/token',
+          uri: 'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token',
         },
       });
       delete process.env.CREDENTIAL_SERVICE_BASE_URL;
