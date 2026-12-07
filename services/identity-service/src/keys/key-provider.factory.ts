@@ -24,6 +24,12 @@ export function requiredAlgorithms(env: NodeJS.ProcessEnv = process.env): KeyAlg
   return list as KeyAlgorithm[];
 }
 
+// VAULT_KV_MOUNT, else v2.1's VAULT_ROOT_PATH: a mount name ('kv') or a URL ending in one ('http://vault:8200/v1/kv').
+export function kvMount(env: NodeJS.ProcessEnv): string {
+  const legacy = (env.VAULT_ROOT_PATH || '').trim().replace(/^https?:\/\/[^/]+\/v1\//, '').replace(/^\/+|\/+$/g, '');
+  return env.VAULT_KV_MOUNT?.trim() || legacy || 'kv';
+}
+
 export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): Promise<KeyProvider> {
   const name = (env.KEY_PROVIDER || 'vault-kv').trim(); // v2.1 behaviour by default
   switch (name) {
@@ -32,6 +38,7 @@ export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): P
         baseUrl: required(env, 'VAULT_BASE_URL'),
         token: required(env, 'VAULT_TOKEN'),
         mount: env.VAULT_TRANSIT_MOUNT || 'transit',
+        proxy: env.VAULT_PROXY === 'true',
         timeoutMs: Number(env.VAULT_TIMEOUT) || 5000,
       });
     case 'azure-keyvault': {
@@ -45,8 +52,9 @@ export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): P
       return new VaultKvProvider(new VaultKvStore({
         baseUrl: required(env, 'VAULT_BASE_URL'),
         token: required(env, 'VAULT_TOKEN'),
-        mount: env.VAULT_KV_MOUNT || 'kv',
+        mount: kvMount(env),
         path: env.VAULT_KV_PATH || 'rcw/identity/private_keys',
+        proxy: env.VAULT_PROXY === 'true',
         timeoutMs: Number(env.VAULT_TIMEOUT) || 5000,
       }));
     case 'custom':

@@ -15,8 +15,9 @@ import { DOCUMENTS } from './documents';
 import { RSAKeyPair } from "crypto-ld";
 const AssertionProofPurpose = jsigs.purposes.AssertionProofPurpose;
 const LEGACY_SUITE_FOR_KEY: Record<string, string> = {
-  Ed25519VerificationKey2020: 'Ed25519Signature2020',
-  Ed25519VerificationKey2018: 'Ed25519Signature2018',
+  'Ed25519:Ed25519VerificationKey2020': 'Ed25519Signature2020',
+  'Ed25519:Ed25519VerificationKey2018': 'Ed25519Signature2018',
+  'RSA:RsaVerificationKey2018': 'RsaSignature2018',
 };
 @Injectable()
 export default class VcService {
@@ -92,11 +93,12 @@ export default class VcService {
     if (!didDoc.verificationMethod?.length) {
       throw new BadRequestException(`DID '${signerDID}' has no signing key (no verification method)`);
     }
-    // Data Integrity proofs; the cryptosuite follows the key: Ed25519 -> eddsa-rdfc-2022, P-256 (e.g. Azure Key Vault) -> ecdsa-rdfc-2019.
-    const active = (await this.registry.findActive(signerDID, 'Ed25519')) ?? (await this.registry.findActive(signerDID, 'P-256'));
+    const active = (await this.registry.findActive(signerDID, 'Ed25519'))
+      ?? (await this.registry.findActive(signerDID, 'P-256'))
+      ?? (await this.registry.findActive(signerDID, 'RSA'));
     if (!active) {
       throw new BadRequestException(
-        `DID '${signerDID}' has no active Ed25519 or P-256 signing key (RSA is not supported). ` +
+        `DID '${signerDID}' has no active signing key. ` +
         'If this DID predates this release, its keys must be migrated to the key provider first.',
       );
     }
@@ -113,17 +115,20 @@ export default class VcService {
       algorithm: active.algorithm,
       sign: async ({ data }: { data: Uint8Array }) => this.signing.sign(verificationMethod.id, data, 'ldp_vc', ctx),
     };
-    // The proof follows the key type, as in v2.1: Ed25519VerificationKey2020/2018 keys keep their v2.1 proofs, so
-    // verifiers of existing issuers see no change. Multikey (Ed25519) and P-256 keys get Data Integrity proofs.
-    const legacySuite = active.algorithm === 'Ed25519' && LEGACY_SUITE_FOR_KEY[verificationMethod.type];
+    // The proof follows the key type, as in v2.1: Ed25519VerificationKey2020/2018 and RsaVerificationKey2018 keys keep
+    // their v2.1 proofs, so verifiers of existing issuers see no change. Multikey (Ed25519) and P-256 keys get Data
+    // Integrity proofs: eddsa-rdfc-2022 and ecdsa-rdfc-2019.
+    const legacySuite = LEGACY_SUITE_FOR_KEY[`${active.algorithm}:${verificationMethod.type}`];
     const suite = legacySuite
-      ? new this.map[legacySuite]({ signer })
+      ? new this.map[legacySuite]({ signer, verificationMethod: verificationMethod.id })
       : new this.map.DataIntegrityProof({
           signer,
           cryptosuite: active.algorithm === 'P-256' ? this.map.ecdsaRdfc2019 : this.map.eddsaRdfc2022,
         });
+    // RsaSignature2018 comes from the older jsonld-signatures, as in v2.1.
+    const signatures = legacySuite === 'RsaSignature2018' ? jsigs2 : jsigs;
     try {
-      return await jsigs.sign({...toSign}, {
+      return await signatures.sign({...toSign}, {
         purpose: new AssertionProofPurpose(),
         suite,
         documentLoader: this.getDocumentLoader(didDoc),

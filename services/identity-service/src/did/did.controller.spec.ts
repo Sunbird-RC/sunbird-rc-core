@@ -68,7 +68,7 @@ describe('DidController', () => {
   });
 
   it('keeps the status of client errors from DID generation', async () => {
-    didService.generateDID.mockRejectedValue(new BadRequestException('RsaVerificationKey2018 keys cannot be created'));
+    didService.generateDID.mockRejectedValue(new BadRequestException("Key provider 'vault-transit' does not support RSA keys"));
     await expect(controller.generateDID(content, {})).rejects.toThrow(BadRequestException);
   });
 

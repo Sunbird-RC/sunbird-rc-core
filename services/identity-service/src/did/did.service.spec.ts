@@ -107,10 +107,10 @@ describe('DidService', () => {
     expect(result.verificationMethod[0].type).toStrictEqual(VerificationKeyType.Ed25519VerificationKey2018.toString());
   });
 
-  it('rejects new RsaVerificationKey2018 keys (not supported by key providers)', async () => {
+  it('rejects RsaVerificationKey2018 keys when the key provider has no RSA (only vault-kv has)', async () => {
     doc.method = 'abc';
     doc.keyPairType = VerificationKeyType.RsaVerificationKey2018;
-    await expect(service.generateDID(doc)).rejects.toThrow('RsaVerificationKey2018');
+    await expect(service.generateDID(doc)).rejects.toThrow("does not support RSA keys");
   });
 
   it('should generate a DID with a given ID', async () => {

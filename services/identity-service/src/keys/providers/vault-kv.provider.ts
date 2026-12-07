@@ -8,7 +8,7 @@ import { base58Decode } from '../encoding';
 // Unlike the other providers, private keys enter this process; they are never returned or logged.
 //
 // Secrets, under <path>:
-//   <did>     v2.1 layout: { "<did>#key-0": { privateKeyMultibase | privateKeyBase58 | privateKeyJwk }, "<did>#jwt-key-1": {...} }
+//   <did>     v2.1 layout: { "<did>#key-0": { privateKeyMultibase | privateKeyBase58 | privateKeyPem | privateKeyJwk }, "<did>#jwt-key-1": {...} }
 //             keyRef = the verification method id
 //   <keyRef>  keys created by this provider: { privateKeyJwk }
 export interface KvStore {
@@ -22,12 +22,13 @@ const UNSAFE_NAME = /[/\\?#]|^\.\.?$/;
 export class VaultKvStore implements KvStore {
   private readonly http: AxiosInstance;
 
-  constructor(opts: { baseUrl: string; token: string; mount?: string; path?: string; timeoutMs?: number }) {
+  constructor(opts: { baseUrl: string; token: string; mount?: string; path?: string; timeoutMs?: number; proxy?: boolean }) {
     const path = (opts.path || 'rcw/identity/private_keys').replace(/^\/|\/$/g, '');
     this.http = axios.create({
       baseURL: `${opts.baseUrl.replace(/\/$/, '')}/${opts.mount || 'kv'}/data/${path}`,
       headers: { 'X-Vault-Token': opts.token },
       timeout: opts.timeoutMs || 5000,
+      ...(opts.proxy ? {} : { proxy: false }), // as v2.1: HTTP(S)_PROXY is used only with VAULT_PROXY=true
     });
   }
 
@@ -61,13 +62,15 @@ export class VaultKvProvider implements KeyProvider {
   constructor(private readonly store: KvStore) {}
 
   async capabilities(): Promise<KeyAlgorithm[]> {
-    return ['Ed25519', 'P-256'];
+    return ['Ed25519', 'P-256', 'RSA'];
   }
 
   async createKey(keyRef: string, alg: KeyAlgorithm): Promise<JWK> {
     const { privateKey } = alg === 'Ed25519'
       ? crypto.generateKeyPairSync('ed25519')
-      : crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      : alg === 'RSA'
+        ? crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }) // v2.1's RSA key size
+        : crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     await this.store.write(keyRef, { privateKeyJwk: privateKey.export({ format: 'jwk' }) });
     return publicJwk(privateKey);
   }
@@ -80,11 +83,15 @@ export class VaultKvProvider implements KeyProvider {
     const key = await this.privateKey(keyRef, alg);
     const sig = alg === 'Ed25519'
       ? crypto.sign(null, Buffer.from(data), key)
-      : crypto.sign('sha256', Buffer.from(data), { key, dsaEncoding: 'ieee-p1363' } as any);
+      : alg === 'RSA'
+        ? crypto.sign('sha256', Buffer.from(data), {
+            key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: crypto.constants.RSA_PSS_SALTLEN_DIGEST,
+          })
+        : crypto.sign('sha256', Buffer.from(data), { key, dsaEncoding: 'ieee-p1363' } as any);
     return new Uint8Array(sig);
   }
 
-  // The Ed25519 and P-256 keys v2.1 stored for a DID. RSA keys are not listed (no provider signs RSA).
+  // The keys v2.1 stored for a DID.
   async legacyKeys(did: string): Promise<LegacyKey[]> {
     const secret = await this.store.read(did);
     return Object.entries(secret || {})
@@ -104,12 +111,14 @@ export class VaultKvProvider implements KeyProvider {
 
 function algorithmOf(material: any): KeyAlgorithm | null {
   if (material?.privateKeyMultibase || material?.privateKeyBase58) return 'Ed25519';
+  if (material?.privateKeyPem || material?.privateKeyJwk?.kty === 'RSA') return 'RSA';
   const crv = material?.privateKeyJwk?.crv;
   return crv === 'Ed25519' ? 'Ed25519' : crv === 'P-256' ? 'P-256' : null;
 }
 
 function toKeyObject(material: any): crypto.KeyObject {
   if (material.privateKeyJwk) return crypto.createPrivateKey({ key: material.privateKeyJwk, format: 'jwk' } as any);
+  if (material.privateKeyPem) return crypto.createPrivateKey(material.privateKeyPem);
   // Ed25519VerificationKey2020: 'z' + base58(0x80 0x26 || seed || public key); 2018: base58(seed || public key).
   const bytes = material.privateKeyMultibase
     ? base58Decode(String(material.privateKeyMultibase).slice(1)).slice(2)
@@ -119,6 +128,7 @@ function toKeyObject(material: any): crypto.KeyObject {
 }
 
 function publicJwk(privateKey: crypto.KeyObject): JWK {
-  const { kty, crv, x, y } = crypto.createPublicKey(privateKey).export({ format: 'jwk' }) as JWK;
+  const { kty, crv, x, y, n, e } = crypto.createPublicKey(privateKey).export({ format: 'jwk' }) as JWK;
+  if (kty === 'RSA') return { kty, n, e };
   return y ? { kty, crv, x, y } : { kty, crv, x };
 }

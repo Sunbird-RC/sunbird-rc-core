@@ -4,7 +4,7 @@ identity-service signs credentials with issuer keys held by a key provider. The 
 
 | You are | Do |
 |---|---|
-| Upgrading from v2.1 | Nothing. Existing DIDs, credentials and settings keep working. |
+| Upgrading from v2.1 | Nothing. Existing DIDs, credentials and settings keep working. Back up Postgres and Vault first (section 8). |
 | Installing with Docker Compose | Run `setup_vault.sh` or `enable-v2.sh` as before. |
 | Wanting keys that never leave the KMS | Use Vault Transit (section 3) or Azure Key Vault (section 4). DIDs created before need their keys migrated first. |
 
@@ -12,7 +12,7 @@ identity-service signs credentials with issuer keys held by a key provider. The 
 
 | `KEY_PROVIDER` | Where keys are kept | Key types |
 |---|---|---|
-| `vault-kv` (default) | Vault KV, used inside identity-service, as in v2.1 | Ed25519, P-256 |
+| `vault-kv` (default) | Vault KV, used inside identity-service, as in v2.1 | Ed25519, P-256, RSA |
 | `vault-transit` | Vault Transit; keys never leave Vault | Ed25519, P-256 |
 | `azure-keyvault` | Azure Key Vault (Standard, Premium) or Managed HSM; keys never leave Azure | P-256 only |
 | `custom` | Your own module (AWS KMS, GCP KMS, …) | Your choice |
@@ -23,7 +23,7 @@ Uses the Vault settings v2.1 already has (`VAULT_BASE_URL`, `VAULT_TOKEN`). Noth
 
 | Optional setting | Default | Set it when |
 |---|---|---|
-| `VAULT_KV_MOUNT` | `kv` | You changed v2.1's `VAULT_ROOT_PATH`; use the same value |
+| `VAULT_KV_MOUNT` | v2.1's `VAULT_ROOT_PATH`, else `kv` | Your keys are under another KV mount |
 | `VAULT_KV_PATH` | `rcw/identity/private_keys` | You moved v2.1's keys elsewhere |
 
 identity-service reads private keys from KV to sign, as v2.1 did, and logs a warning at startup saying so. Use section 3 or 4 to keep keys inside a KMS.
@@ -100,3 +100,13 @@ All optional; the defaults keep v2.1 behaviour.
 | `Key creation failed`; log shows status `404` | Vault: KV (or Transit for `vault-transit`) not enabled; run `setup_vault.sh` or `enable-v2.sh` |
 | Signing error mentions migration (`No signing key registered`, `must be migrated`) | DID created before switching to Transit or Azure; migrate its keys, or use `vault-kv` |
 | Fails after Vault restart | Unseal Vault |
+
+## 8. Audit log and rollback
+
+**Audit log.** Every signing attempt adds a row to the `SigningAuditLog` table: key, DID, caller, purpose, payload SHA-256 and outcome. Payloads are not stored. If the row cannot be written, the signature is not returned. The table only grows; prune it to your retention policy, for example:
+
+```sql
+DELETE FROM "SigningAuditLog" WHERE "createdAt" < now() - interval '1 year';
+```
+
+**Rolling back to v2.1.** Back up Postgres and Vault before upgrading. v2.1 runs on the upgraded database and signs with every key created before the upgrade. Keys created after it (new DIDs, and a DID's first JWT key) are stored differently: v2.1 verifies their signatures but cannot sign with them. To return fully to the pre-upgrade state, restore the backups.

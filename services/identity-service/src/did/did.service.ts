@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { importOnce } from '../utils/esm-import';
 import { PrismaService } from '../utils/prisma.service';
 import { v4 as uuid } from 'uuid';
@@ -128,11 +128,6 @@ export class DidService {
 
     if (withKey) {
       const vmType: string = doc?.keyPairType || defaultVmType(this.signingAlgorithm);
-      if (vmType === 'RsaVerificationKey2018') {
-        throw new BadRequestException(
-          'RsaVerificationKey2018 keys cannot be created: supported key types are Multikey, Ed25519VerificationKey2020, Ed25519VerificationKey2018 and JsonWebKey2020',
-        );
-      }
       if (!isSupportedVmType(vmType)) throw new NotFoundException(`Verification Key '${vmType}' not found`);
       keyId = `${didUri}#key-0`;
       const jwk = await this.signing.createKey({

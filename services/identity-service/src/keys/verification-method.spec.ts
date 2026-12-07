@@ -53,10 +53,12 @@ describe('verification-method', () => {
     expect(publicJwkFromVerificationMethod(vmJwk)).toEqual(ecJwk);
   });
 
-  it('maps types to algorithms and rejects RSA', () => {
+  it('maps types to algorithms', () => {
     expect(algorithmForVmType('JsonWebKey2020')).toBe('P-256');
     expect(algorithmForVmType('Ed25519VerificationKey2018')).toBe('Ed25519');
-    expect(isSupportedVmType('RsaVerificationKey2018')).toBe(false);
+    expect(algorithmForVmType('RsaVerificationKey2018')).toBe('RSA');
+    expect(isSupportedVmType('RsaVerificationKey2018')).toBe(true);
+    expect(isSupportedVmType('Ed448VerificationKey')).toBe(false);
     expect(() => buildVerificationMethod('x', did, 'Ed25519VerificationKey2020', ecJwk)).toThrow();
   });
 });

@@ -5,13 +5,18 @@ import { KEY_ALGORITHMS, KeyAlgorithm, KeyProvider } from '../key-provider';
 
 export function verifyWithJwk(alg: KeyAlgorithm, jwk: JWK, data: Uint8Array, sig: Uint8Array): boolean {
   const key = crypto.createPublicKey({ key: jwk, format: 'jwk' } as any);
-  return alg === 'Ed25519'
-    ? crypto.verify(null, Buffer.from(data), key, Buffer.from(sig))
-    : crypto.verify('sha256', Buffer.from(data), { key, dsaEncoding: 'ieee-p1363' } as any, Buffer.from(sig));
+  if (alg === 'Ed25519') return crypto.verify(null, Buffer.from(data), key, Buffer.from(sig));
+  if (alg === 'RSA') {
+    return crypto.verify('sha256', Buffer.from(data), {
+      key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: crypto.constants.RSA_PSS_SALTLEN_DIGEST,
+    }, Buffer.from(sig));
+  }
+  return crypto.verify('sha256', Buffer.from(data), { key, dsaEncoding: 'ieee-p1363' } as any, Buffer.from(sig));
 }
 
 const newRef = (alg: KeyAlgorithm) =>
-  `rc-contract-${alg === 'Ed25519' ? 'ed' : 'p256'}-${uuid().replace(/-/g, '')}`.slice(0, 60);
+  `rc-contract-${alg.toLowerCase().replace('-', '')}-${uuid().replace(/-/g, '')}`.slice(0, 60);
+const SIGNATURE_LENGTH: Record<KeyAlgorithm, number> = { Ed25519: 64, 'P-256': 64, RSA: 256 };
 
 // Every KeyProvider implementation runs this suite. A provider is "supported" only when it passes.
 export function describeKeyProviderContract(
@@ -53,7 +58,7 @@ export function describeKeyProviderContract(
         expect(jwk).toEqual(await provider.getPublicKey(ref, alg));
         const data = crypto.randomBytes(200);
         const sig = await provider.sign(ref, alg, data);
-        expect(sig.length).toBe(64);
+        expect(sig.length).toBe(SIGNATURE_LENGTH[alg]);
         expect(verifyWithJwk(alg, jwk, data, sig)).toBe(true);
         expect(verifyWithJwk(alg, jwk, Buffer.from('tampered'), sig)).toBe(false);
       }

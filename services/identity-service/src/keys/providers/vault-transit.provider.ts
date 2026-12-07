@@ -9,6 +9,7 @@ export interface VaultTransitOptions {
   token: string;
   mount?: string;      // default 'transit'
   timeoutMs?: number;
+  proxy?: boolean;     // use HTTP(S)_PROXY (VAULT_PROXY=true); off by default, as for the rest of the Vault calls
 }
 
 // Keys are never rotated inside Transit: a replacement key is always a new key with a new DID
@@ -25,6 +26,7 @@ export class VaultTransitProvider implements KeyProvider {
       baseURL: `${opts.baseUrl.replace(/\/$/, '')}/${opts.mount || 'transit'}`,
       headers: { 'X-Vault-Token': opts.token },
       timeout: opts.timeoutMs || 5000,
+      ...(opts.proxy ? {} : { proxy: false }),
     });
   }
 

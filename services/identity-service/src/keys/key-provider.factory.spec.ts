@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { assertCapabilities, assertDefaultKeyType, azureKeyVaultSettings, createKeyProvider, requiredAlgorithms } from './key-provider.factory';
+import { assertCapabilities, assertDefaultKeyType, azureKeyVaultSettings, createKeyProvider, kvMount, requiredAlgorithms } from './key-provider.factory';
 import { InMemoryKeyProvider } from './testing/in-memory-key-provider';
 
 const inMemoryPath = require.resolve('./testing/in-memory-key-provider');
@@ -18,6 +18,22 @@ describe('key provider factory', () => {
     const p = await createKeyProvider({ VAULT_BASE_URL: 'http://vault:8200/v1', VAULT_TOKEN: 't' } as any);
     expect(p.name).toBe('vault-kv');
   });
+  it('reads the KV mount from VAULT_KV_MOUNT, else v2.1\'s VAULT_ROOT_PATH (name or URL), else kv', () => {
+    expect(kvMount({} as any)).toBe('kv');
+    expect(kvMount({ VAULT_ROOT_PATH: 'secret' } as any)).toBe('secret');
+    expect(kvMount({ VAULT_ROOT_PATH: 'http://vault:8200/v1/kv-rc' } as any)).toBe('kv-rc');
+    expect(kvMount({ VAULT_ROOT_PATH: 'https://vault.example.com/v1/team/kv/' } as any)).toBe('team/kv');
+    expect(kvMount({ VAULT_ROOT_PATH: 'secret', VAULT_KV_MOUNT: 'kv2' } as any)).toBe('kv2');
+    expect(kvMount({ VAULT_ROOT_PATH: '', VAULT_KV_MOUNT: '' } as any)).toBe('kv');
+  });
+  it('uses HTTP(S)_PROXY for Vault only with VAULT_PROXY=true, as v2.1', async () => {
+    const base = { VAULT_BASE_URL: 'http://vault:8200/v1', VAULT_TOKEN: 't' };
+    const proxyOf = (p: any) => (p.store ?? p).http.defaults.proxy;
+    expect(proxyOf(await createKeyProvider(base as any))).toBe(false);
+    expect(proxyOf(await createKeyProvider({ ...base, VAULT_PROXY: 'true' } as any))).toBeUndefined();
+    expect(proxyOf(await createKeyProvider({ ...base, KEY_PROVIDER: 'vault-transit' } as any))).toBe(false);
+    expect(proxyOf(await createKeyProvider({ ...base, KEY_PROVIDER: 'vault-transit', VAULT_PROXY: 'true' } as any))).toBeUndefined();
+  });
   it('rejects unknown providers and missing config', async () => {
     await expect(createKeyProvider({ KEY_PROVIDER: 'nope' } as any)).rejects.toThrow("Unknown KEY_PROVIDER 'nope'");
     await expect(createKeyProvider({ KEY_PROVIDER: 'vault-transit' } as any)).rejects.toThrow('VAULT_BASE_URL is required');
@@ -25,7 +41,7 @@ describe('key provider factory', () => {
   it('parses REQUIRED_KEY_ALGORITHMS', () => {
     expect(requiredAlgorithms({} as any)).toEqual(['Ed25519', 'P-256']);
     expect(requiredAlgorithms({ REQUIRED_KEY_ALGORITHMS: 'P-256' } as any)).toEqual(['P-256']);
-    expect(() => requiredAlgorithms({ REQUIRED_KEY_ALGORITHMS: 'RSA' } as any)).toThrow('Unknown algorithm');
+    expect(() => requiredAlgorithms({ REQUIRED_KEY_ALGORITHMS: 'Ed448' } as any)).toThrow('Unknown algorithm');
   });
   it('fails startup when the provider lacks a required algorithm', async () => {
     await expect(assertCapabilities(new InMemoryKeyProvider(['P-256']), ['Ed25519', 'P-256']))
@@ -76,9 +92,11 @@ describe('key provider factory', () => {
       await expect(assertDefaultKeyType(p256Only, { SIGNING_ALGORITHM: 'Ed25519Signature2018' } as any))
         .rejects.toThrow("Default key type 'Ed25519VerificationKey2018'");
     });
-    it('fails startup when the default is RSA', async () => {
+    it('allows an RSA default only on a provider with RSA keys (vault-kv)', async () => {
+      await expect(assertDefaultKeyType(new InMemoryKeyProvider(['Ed25519', 'P-256', 'RSA']), { SIGNING_ALGORITHM: 'RsaSignature2018' } as any))
+        .resolves.toBeUndefined();
       await expect(assertDefaultKeyType(new InMemoryKeyProvider(), { SIGNING_ALGORITHM: 'RsaSignature2018' } as any))
-        .rejects.toThrow("SIGNING_ALGORITHM 'RsaSignature2018' gives default key type 'RsaVerificationKey2018', which cannot be created");
+        .rejects.toThrow("Default key type 'RsaVerificationKey2018' (RSA, from SIGNING_ALGORITHM='RsaSignature2018') is not supported");
     });
   });
 

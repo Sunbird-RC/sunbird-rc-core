@@ -1,12 +1,15 @@
+import * as crypto from 'crypto';
 import type { JWK } from 'jose';
 import { base58Decode, base58Encode, ed25519JwkFromRaw, ed25519RawFromJwk } from './encoding';
 import { KeyAlgorithm } from './key-provider';
 
-export type SupportedVmType = 'Multikey' | 'Ed25519VerificationKey2020' | 'Ed25519VerificationKey2018' | 'JsonWebKey2020';
+export type SupportedVmType =
+  'Multikey' | 'Ed25519VerificationKey2020' | 'Ed25519VerificationKey2018' | 'JsonWebKey2020' | 'RsaVerificationKey2018';
 const ED25519_PUB_MULTICODEC = [0xed, 0x01];
 
 export function isSupportedVmType(type: string): type is SupportedVmType {
-  return ['Multikey', 'Ed25519VerificationKey2020', 'Ed25519VerificationKey2018', 'JsonWebKey2020'].includes(type);
+  return ['Multikey', 'Ed25519VerificationKey2020', 'Ed25519VerificationKey2018', 'JsonWebKey2020', 'RsaVerificationKey2018']
+    .includes(type);
 }
 
 const DEFAULT_VM_TYPE_FOR_SIGNING_ALGORITHM: Record<string, string> = {
@@ -23,7 +26,7 @@ export function defaultVmType(signingAlgorithm?: string): string {
 }
 
 export function algorithmForVmType(type: SupportedVmType): KeyAlgorithm {
-  return type === 'JsonWebKey2020' ? 'P-256' : 'Ed25519';
+  return type === 'JsonWebKey2020' ? 'P-256' : type === 'RsaVerificationKey2018' ? 'RSA' : 'Ed25519';
 }
 
 export function buildVerificationMethod(id: string, controller: string, type: SupportedVmType, jwk: JWK): any {
@@ -49,6 +52,13 @@ export function buildVerificationMethod(id: string, controller: string, type: Su
     case 'JsonWebKey2020':
       if (jwk.kty !== 'EC' || jwk.crv !== 'P-256') throw new Error('JsonWebKey2020 requires a P-256 JWK');
       return { id, type, controller, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } };
+    case 'RsaVerificationKey2018':
+      if (jwk.kty !== 'RSA') throw new Error('RsaVerificationKey2018 requires an RSA JWK');
+      return {
+        id, type, controller,
+        publicKeyPem: crypto.createPublicKey({ key: { kty: 'RSA', n: jwk.n, e: jwk.e }, format: 'jwk' } as any)
+          .export({ type: 'spki', format: 'pem' }),
+      };
   }
 }
 
