@@ -665,6 +665,30 @@ describe('Oid4vciService', () => {
       expect(created).toBeDefined();
     });
 
+    it('treats an offer stored with the legacy vc+sd-jwt format as dc+sd-jwt', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['dc+sd-jwt'] })]);
+      const service = makeService();
+      const created = await service.createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: { name: 'Alice' },
+      });
+      const session = await store.get<any>(`oid4vc:offer:${created.offer_id}`);
+      await store.set(`oid4vc:offer:${created.offer_id}`, { ...session, format: 'vc+sd-jwt' }, 600);
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: created.offer_id }, source: 'preauth' });
+      const nonce = await service.issueNonce();
+      const proofJwt = `${Buffer.from(JSON.stringify({ alg: 'ES256' })).toString('base64url')}.${Buffer.from(
+        JSON.stringify({ nonce }),
+      ).toString('base64url')}.sig`;
+      pop.verifyJwtProof.mockResolvedValue({ valid: true, holderDid: 'did:jwk:holder1' });
+      credentials.issue.mockResolvedValue({ credential: { id: 'vc-1' } });
+
+      await service.credential('Bearer tok', { proof: { jwt: proofJwt } });
+
+      const issueArg = credentials.issue.mock.calls[0][0];
+      expect(issueArg.format).toBe('dc+sd-jwt');
+      expect(issueArg.vct).toBe(normalizeVct('Teacher Credential', 'https://issuer.example'));
+    });
+
     describe('one offer, one credential', () => {
       async function readyToIssue() {
         const { service, created } = await seedOfferAndToken();

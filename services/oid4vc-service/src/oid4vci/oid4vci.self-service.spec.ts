@@ -401,6 +401,33 @@ describe('Oid4vciService wallet self-service issuance', () => {
       await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
     });
 
+    it('reads the credential scope from a space-separated scp string (Entra ID)', async () => {
+      process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE = 'true';
+      tokens.validateAccessToken.mockResolvedValue(
+        withPayload({ scp: 'openid farmer-land-holding-credential' }),
+      );
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
+    });
+
+    it('reads the credential scope from an scp array (Okta, Auth0)', async () => {
+      process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE = 'true';
+      tokens.validateAccessToken.mockResolvedValue(
+        withPayload({ scp: ['openid', 'farmer-land-holding-credential'] }),
+      );
+      registry.subjectSources.mockResolvedValue(asSources(RAVI));
+
+      await expect(requestCredential(makeService())).resolves.toHaveProperty('credential');
+    });
+
+    it('refuses an scp string that lacks the credential scope', async () => {
+      process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE = 'true';
+      tokens.validateAccessToken.mockResolvedValue(withPayload({ scp: 'openid profile' }));
+
+      await expect(requestCredential(makeService())).rejects.toThrow(/insufficient_scope/);
+    });
+
     it('ignores scope when enforcement is off (the default)', async () => {
       tokens.validateAccessToken.mockResolvedValue(withPayload({ scope: 'openid' }));
       registry.subjectSources.mockResolvedValue(asSources(RAVI));

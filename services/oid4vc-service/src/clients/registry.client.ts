@@ -149,7 +149,18 @@ export class RegistryClient {
     rows: Record<string, any>[],
     spec: RelatedEntitySpec,
   ): Record<string, any> | undefined {
-    if (!spec.orderBy) return rows[0];
+    if (!spec.orderBy) {
+      // Registry order is not a stable choice, so a holder with several records
+      // could get a different one from one request to the next.
+      if (rows.length > 1) {
+        this.logger.warn(
+          `${spec.entity} has ${rows.length} records for this subject and no orderBy is configured ` +
+            `in REGISTRY_RELATED_ENTITIES: the credential may describe any of them. ` +
+            `Set an order field, e.g. ${spec.entity}:year:desc.`,
+        );
+      }
+      return rows[0];
+    }
     const dir = spec.ascending ? 1 : -1;
     // Numeric where both sides are numeric (years, sequence numbers), string
     // otherwise (ISO dates sort correctly as strings, which covers most of the

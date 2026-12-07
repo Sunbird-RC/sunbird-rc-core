@@ -544,8 +544,19 @@ export class Oid4vciService {
     };
   }
 
+  /**
+   * Reads a stored offer with its SD-JWT format in the internal spelling. An offer
+   * kept by a shared store (Redis) can outlive a deploy, and one written before the
+   * format was normalised holds the legacy name, which every `=== SD_JWT` test
+   * below would otherwise miss.
+   */
+  private async loadOffer(offerId: string): Promise<OfferSession | null> {
+    const session = await this.store.get<OfferSession>(`oid4vc:offer:${offerId}`);
+    return session ? { ...session, format: normalizeFormat(session.format) } : null;
+  }
+
   async getOffer(id: string) {
-    const session = await this.store.get<OfferSession>(`oid4vc:offer:${id}`);
+    const session = await this.loadOffer(id);
     if (!session) throw new NotFoundException('Offer not found or expired');
     return this.buildOfferObject(
       session.credentialConfigurationId,
@@ -644,7 +655,7 @@ export class Oid4vciService {
     const codeKey = `oid4vc:code:${code}`;
     const codeEntry = await this.store.getdel<CodeEntry>(codeKey);
     if (!codeEntry) throw new BadRequestException('invalid_grant: bad or used code');
-    const session = await this.store.get<OfferSession>(`oid4vc:offer:${codeEntry.offerId}`);
+    const session = await this.loadOffer(codeEntry.offerId);
     if (!session) throw new BadRequestException('invalid_grant: offer expired');
 
     if (session.txCodeRequired) {
@@ -734,7 +745,7 @@ export class Oid4vciService {
       session = await this.buildSelfServiceSession(token, body);
     } else {
       offerId = token.payload.sub;
-      const existing = await this.store.get<OfferSession>(`oid4vc:offer:${offerId}`);
+      const existing = await this.loadOffer(offerId);
       if (!existing) throw new BadRequestException('Offer session expired');
       session = existing;
     }
@@ -1022,9 +1033,11 @@ export class Oid4vciService {
     // used to request another. Opt-in: wallets that authorise with
     // `authorization_details` instead of `scope` carry none.
     if (this.config.keycloak.enforceCredentialScope) {
-      const granted = Array.isArray(token.payload?.scp)
-        ? token.payload.scp
-        : String(token.payload?.scope ?? '').split(' ');
+      // `scope` is a space-separated string; `scp` is an array (Okta, Auth0) or a
+      // space-separated string (Entra ID). Either may carry the grant.
+      const granted = [token.payload?.scope, token.payload?.scp].flatMap((claim) =>
+        Array.isArray(claim) ? claim : String(claim ?? '').split(' '),
+      );
       if (!granted.includes(slugifyVct(cfg.name))) {
         throw new ForbiddenException(
           `insufficient_scope: the access token does not carry the '${slugifyVct(cfg.name)}' scope`,
@@ -1150,7 +1163,7 @@ export class Oid4vciService {
     if (!txn.tokenSub || txn.tokenSub !== token.payload?.sub) {
       throw new ForbiddenException('invalid_token: this transaction belongs to another access token');
     }
-    const session = await this.store.get<OfferSession>(`oid4vc:offer:${txn.offerId}`);
+    const session = await this.loadOffer(txn.offerId);
     if (!session) throw new BadRequestException('Offer session expired');
 
     if (session.deferredClaimId && !(await this.isClaimReady(session.deferredClaimId))) {

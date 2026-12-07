@@ -56,15 +56,28 @@ export class TokenService implements OnModuleInit {
     if (!this.keycloakJwks) {
       let url = this.config.keycloak.jwksUri;
       if (!url) {
-        const res = await fetch(`${this.keycloakIssuer}/.well-known/openid-configuration`);
-        if (!res.ok) throw new Error(`OIDC discovery at ${this.keycloakIssuer} failed: HTTP ${res.status}`);
-        url = (await res.json())?.jwks_uri;
-        if (typeof url !== 'string' || !url) throw new Error(`OIDC discovery at ${this.keycloakIssuer} has no jwks_uri`);
+        url = (await this.discovery())?.jwks_uri;
+        if (typeof url !== 'string' || !url) {
+          throw new Error(`OIDC discovery at ${this.config.keycloak.discoveryIssuer} has no jwks_uri`);
+        }
       }
       this.keycloakJwks = jose.createRemoteJWKSet(new URL(url));
       this.logger.log(`OIDC provider keys: ${url}`);
     }
     return this.keycloakJwks;
+  }
+
+  /**
+   * The provider's discovery document, read at the address this service can reach
+   * and bounded by a timeout so an unreachable provider cannot hang a caller.
+   */
+  private async discovery(): Promise<Record<string, any>> {
+    const base = this.config.keycloak.discoveryIssuer;
+    const res = await fetch(`${base}/.well-known/openid-configuration`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`OIDC discovery at ${base} failed: HTTP ${res.status}`);
+    return res.json();
   }
 
   async onModuleInit() {
@@ -108,8 +121,7 @@ export class TokenService implements OnModuleInit {
       );
     }
     try {
-      const res = await fetch(`${oidc.issuer}/.well-known/openid-configuration`);
-      const methods = (await res.json())?.code_challenge_methods_supported;
+      const methods = (await this.discovery())?.code_challenge_methods_supported;
       if (!Array.isArray(methods) || !methods.includes('S256')) {
         this.logger.error(
           `OIDC provider ${oidc.issuer} does not advertise code_challenge_methods_supported with S256: ` +
