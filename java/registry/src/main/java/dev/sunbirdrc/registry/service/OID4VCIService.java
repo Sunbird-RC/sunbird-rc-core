@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import dev.sunbirdrc.registry.service.impl.RetryRestTemplate;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +14,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
 
 import java.net.URLEncoder;
 
@@ -29,6 +29,10 @@ import java.net.URLEncoder;
  * moment, applying whatever attestation checks it is configured with. An offer
  * therefore never issues data that changed after the grant, and it can be
  * stored on the record: it does not expire.
+ *
+ * It runs inside the grant, so it makes one attempt with the registry's
+ * standard timeouts and no retry: an offer is optional, and a slow or
+ * unreachable oid4vc-service must not hold up attestations.
  *
  * Enabled via oid4vc.enabled=true (default false).
  */
@@ -46,7 +50,7 @@ public class OID4VCIService {
     private String offerUrl;
 
     @Autowired
-    private RetryRestTemplate retryRestTemplate;
+    private RestTemplate restTemplate;
 
     public boolean isEnabled() {
         return oid4vcEnabled && offerUrl != null && !offerUrl.isEmpty();
@@ -69,7 +73,7 @@ public class OID4VCIService {
             body.put("grant", "authorization_code");
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
-            ResponseEntity<String> response = retryRestTemplate.postForEntity(offerUrl, new HttpEntity<>(body.toString(), headers));
+            ResponseEntity<String> response = restTemplate.postForEntity(offerUrl, new HttpEntity<>(body.toString(), headers), String.class);
             if (!response.getStatusCode().is2xxSuccessful()) {
                 logger.warn("OID4VCI offer for {} returned {}", credentialConfigurationId, response.getStatusCode());
                 return null;
