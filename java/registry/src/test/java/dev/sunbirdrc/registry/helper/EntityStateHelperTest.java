@@ -2,6 +2,9 @@ package dev.sunbirdrc.registry.helper;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.sunbirdrc.pojos.attestation.Action;
 import dev.sunbirdrc.registry.entities.AttestationPolicy;
 import dev.sunbirdrc.registry.identity_providers.pojos.IdentityException;
 import dev.sunbirdrc.registry.identity_providers.pojos.OwnerCreationException;
@@ -39,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
@@ -144,6 +148,59 @@ public class EntityStateHelperTest {
     public void shouldNotAllowUserModifyingSystemFields() throws IOException, DuplicateRecordException, EntityCreationException {
         JsonNode test = m.readTree(new File(getBaseDir() + "shouldNotModifyOsStateByUser.json"));
         runTest(test.get("existing"), test.get("updated"), test.get("expected"), Collections.emptyList());
+    }
+
+    @Test
+    public void shouldNotAllowUserSettingCredentialOffer() throws IOException {
+        JsonNode test = m.readTree(new File(getBaseDir() + "shouldNotModifyCredentialOfferByUser.json"));
+        RuleEngineService ruleEngineService = new RuleEngineService(kieContainer, identityManager, true);
+        EntityStateHelper entityStateHelper = new EntityStateHelper(definitionsManager, ruleEngineService, conditionResolverService, claimRequestClient, true);
+        ReflectionTestUtils.setField(entityStateHelper, "uuidPropertyName", "osid");
+        ReflectionTestUtils.setField(entityStateHelper, "setDefaultPassword", false);
+
+        JsonNode updated = entityStateHelper.applyWorkflowTransitions(test.get("existing"), test.get("updated"), Collections.emptyList());
+
+        // Reverted to what the entry had, which was nothing: the forged link is gone.
+        assertFalse(updated.at("/Student/educationDetails/0/_osCredentialOffer").isTextual());
+        assertEquals("PUBLISHED", updated.at("/Student/educationDetails/0/_osState").asText());
+    }
+
+    @Test
+    public void shouldStoreCredentialOfferWhenClaimIsGranted() throws Exception {
+        ObjectNode metaData = JsonNodeFactory.instance.objectNode();
+        metaData.put("attestedData", "did:rcw:attested");
+        metaData.put("credentialOffer", "openid-credential-offer://?credential_offer=x");
+
+        JsonNode entry = grant(metaData);
+
+        assertEquals("PUBLISHED", entry.get("_osState").asText());
+        assertEquals("did:rcw:attested", entry.get("_osAttestedData").asText());
+        assertEquals("openid-credential-offer://?credential_offer=x", entry.get("_osCredentialOffer").asText());
+    }
+
+    @Test
+    public void shouldNotAddCredentialOfferWhenNoneWasMade() throws Exception {
+        ObjectNode metaData = JsonNodeFactory.instance.objectNode();
+        metaData.put("attestedData", "did:rcw:attested");
+
+        JsonNode entry = grant(metaData);
+
+        assertEquals("PUBLISHED", entry.get("_osState").asText());
+        assertFalse(entry.has("_osCredentialOffer"));
+    }
+
+    /** Grants a pending attestation through the rule engine; returns the attestation entry. */
+    private JsonNode grant(ObjectNode metaData) throws Exception {
+        JsonNode root = m.readTree("{\"Student\":{\"osid\":\"s-1\",\"attestationEducationDetails\":"
+                + "[{\"osid\":\"a-1\",\"_osState\":\"ATTESTATION_REQUESTED\",\"_osClaimId\":\"c-1\"}]}}");
+        AttestationPolicy policy = definitionsManager.getDefinition("Student").getOsSchemaConfiguration()
+                .getAttestationPolicies().stream()
+                .filter(p -> p.getName().equals("attestationEducationDetails")).findFirst().get();
+        RuleEngineService ruleEngineService = new RuleEngineService(kieContainer, identityManager, true);
+        EntityStateHelper entityStateHelper = new EntityStateHelper(definitionsManager, ruleEngineService, conditionResolverService, claimRequestClient, true);
+        ReflectionTestUtils.setField(entityStateHelper, "uuidPropertyName", "osid");
+        JsonNode updated = entityStateHelper.manageState(policy, root, "attestationEducationDetails/a-1", Action.GRANT_CLAIM, metaData);
+        return updated.at("/Student/attestationEducationDetails/0");
     }
 
     @Test

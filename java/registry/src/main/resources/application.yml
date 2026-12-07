@@ -240,9 +240,11 @@ certificate:
   enableExternalTemplates: ${enable_external_templates:false}
 
 # OID4VCI wallet-offer hook. Off by default: when disabled the registry never
-# calls oid4vc-service and behaves exactly as before. When enabled, after a
-# credential is issued the registry creates a wallet offer (best-effort — a
-# failure here never fails entity creation or claim grant).
+# calls oid4vc-service and behaves exactly as before. When enabled, granting an
+# attestation whose policy names an oid4vcCredentialConfigurationId stores a
+# wallet offer on the granted entry (_osCredentialOffer). The offer uses the
+# authorization_code grant: the holder signs in and oid4vc-service issues from
+# their record at that time. Best-effort: a failure never fails the grant.
 oid4vc:
   enabled: ${oid4vc_enabled:false}
   offerUrl: ${oid4vc_offer_url:http://localhost:3400/oid4vc/offer}
