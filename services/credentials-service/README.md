@@ -330,7 +330,7 @@ Environment variables. `DATABASE_URL`, `IDENTITY_BASE_URL` and `SCHEMA_BASE_URL`
 
 `ENABLE_AUTH` and `JWKS_URI` appear in the compose files but this service does not read them. See [Limitations](#limitations).
 
-In the Docker deployment, set variables in the root `.env` (copied from `.env.example`, which does not list the status variables). The root `docker-compose.yml` passes only `STATUS_LIST_ENABLED`, `STATUS_LIST_TTL` and `CREDENTIAL_SERVICE_PUBLIC_URL` to the service; any other variable above must be added to its `environment:` block to take effect. To turn status lists on, set `STATUS_LIST_ENABLED=true` and `CREDENTIAL_SERVICE_PUBLIC_URL`.
+In the Docker deployment, set variables in the root `.env` (copied from `.env.example`, which does not list the status variables). The root `docker-compose.yml` passes `STATUS_LIST_ENABLED`, `STATUS_LIST_TTL`, `CREDENTIAL_SERVICE_PUBLIC_URL`, `STATUS_SUSPENSION_ENABLED`, `STATUS_LIST_BASE_URL`, `STATUS_TRUSTED_ISSUERS` and `ALLOW_UNCHECKED_STATUS` to the service; any other variable above must be added to its `environment:` block to take effect. To turn status lists on, set `STATUS_LIST_ENABLED=true` and `CREDENTIAL_SERVICE_PUBLIC_URL`.
 
 ## Running locally
 
