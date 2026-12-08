@@ -73,19 +73,21 @@ export class StatusListService {
     };
   }
 
-  async isRevoked(statusListCredential: string, index: number): Promise<boolean> {
+  // true/false is a real answer from the list; null means the list could not be
+  // read (missing, malformed, lookup failed), so revocation was not checked.
+  async isRevoked(statusListCredential: string, index: number): Promise<boolean | null> {
     try {
       const listVc = await this.prisma.verifiableCredentials.findUnique({
         where: { id: statusListCredential },
       });
-      if (!listVc) return false;
+      if (!listVc) return null;
       const encodedList = (listVc.subject as any)?.encodedList;
-      if (!encodedList) return false;
+      if (!encodedList) return null;
       const decoded = await this.rl.decodeList({ encodedList });
       return !!decoded.isRevoked(index);
     } catch (err) {
       this.logger.error('Error checking revocation status', err);
-      return false;
+      return null;
     }
   }
 

@@ -139,25 +139,25 @@ describe('StatusListService — isRevoked', () => {
     expect(await service.isRevoked('list-1', 5)).toBe(false);
   });
 
-  it('returns false when list VC not found', async () => {
+  it('returns null (not checked) when list VC not found', async () => {
     const prisma = {
       verifiableCredentials: { findUnique: jest.fn().mockResolvedValue(null) },
     };
     const service = makeService(prisma, {} as any);
-    expect(await service.isRevoked('nonexistent', 0)).toBe(false);
+    expect(await service.isRevoked('nonexistent', 0)).toBeNull();
   });
 
-  it('returns false when encodedList missing', async () => {
+  it('returns null (not checked) when encodedList missing', async () => {
     const prisma = {
       verifiableCredentials: {
         findUnique: jest.fn().mockResolvedValue({ subject: {} }),
       },
     };
     const service = makeService(prisma, {} as any);
-    expect(await service.isRevoked('list-1', 0)).toBe(false);
+    expect(await service.isRevoked('list-1', 0)).toBeNull();
   });
 
-  it('returns false on decode error', async () => {
+  it('returns null (not checked) on decode error', async () => {
     const rl = { decodeList: jest.fn().mockRejectedValue(new Error('bad')) };
     const prisma = {
       verifiableCredentials: {
@@ -167,7 +167,7 @@ describe('StatusListService — isRevoked', () => {
       },
     };
     const service = makeService(prisma, rl);
-    expect(await service.isRevoked('list-1', 0)).toBe(false);
+    expect(await service.isRevoked('list-1', 0)).toBeNull();
   });
 });
 

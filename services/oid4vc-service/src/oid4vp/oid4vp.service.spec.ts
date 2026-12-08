@@ -1558,7 +1558,7 @@ describe('Oid4vpService — submitResponse', () => {
       expect(status.credentials).toEqual([
         {
           queryId: 'c',
-          format: 'vc+sd-jwt',
+          format: 'dc+sd-jwt',
           issuer: 'did:web:issuer.example',
           type: 'TestVct',
           validFrom: '2023-11-14T22:13:20.000Z',

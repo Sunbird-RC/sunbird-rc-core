@@ -1047,7 +1047,7 @@ export class Oid4vpService {
             raw: vc,
             types: ['VerifiableCredential'],
             vct,
-            format: 'vc+sd-jwt',
+            format: SD_JWT,
             claims: disclosed,
             subjectId: disclosed?.sub,
             issuer,
