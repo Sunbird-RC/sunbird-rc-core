@@ -131,6 +131,7 @@ describe.each(modes)('OID4VCI baseline ($name)', ({ draft13 }) => {
         [supportedKey]: {
           [SCHEMA_ID]: {
             ...commonEntry,
+            credential_signing_alg_values_supported: ['ES256', 'Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019'],
             format: 'ldp_vc',
             credential_definition: {
               type: ['VerifiableCredential', 'Teacher Credential'],

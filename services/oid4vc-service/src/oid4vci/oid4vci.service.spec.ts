@@ -82,12 +82,12 @@ describe('Oid4vciService', () => {
       );
     });
 
-    it('advertises Data Integrity cryptosuites for ldp_vc and ES256 for vc+sd-jwt', async () => {
+    it('keeps the v2.1 signing algorithms and adds the Data Integrity cryptosuites for ldp_vc', async () => {
       schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['ldp_vc', 'vc+sd-jwt'] })]);
       const supported = (await makeService().issuerMetadata() as any).credential_configurations_supported;
       expect(supported['did:schema:teacher_ldp_vc'].credential_signing_alg_values_supported)
-        .toEqual(['Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019']);
-      expect(supported['did:schema:teacher_vc+sd-jwt'].credential_signing_alg_values_supported).toEqual(['ES256']);
+        .toEqual(['ES256', 'Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019']);
+      expect(supported['did:schema:teacher_dc+sd-jwt'].credential_signing_alg_values_supported).toEqual(['ES256', 'Ed25519Signature2020']);
     });
 
     it('an ldp_vc configuration publishes the @context its credentials are issued with', async () => {
