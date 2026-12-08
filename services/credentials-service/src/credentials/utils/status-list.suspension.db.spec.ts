@@ -50,6 +50,8 @@ maybe('suspension and reinstatement against a real database', () => {
   const who = { reasonCode: 'OTHER', note: 'test' };
 
   beforeAll(async () => {
+    // The token's address needs a base URL (a missing one fails fast).
+    process.env.CREDENTIAL_SERVICE_BASE_URL = process.env.CREDENTIAL_SERVICE_BASE_URL || 'http://localhost:3000';
     prisma = new PrismaClient({ datasources: { db: { url } } });
     lists = new StatusListService(prisma, new RevocationListImpl(), identity);
     creds = new CredentialsService(prisma, identity, {} as any, {} as any, {} as any, lists);

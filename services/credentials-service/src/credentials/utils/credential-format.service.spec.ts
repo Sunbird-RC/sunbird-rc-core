@@ -115,6 +115,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
     });
 
     it('includes credentialStatus as a plaintext claim when present', async () => {
+      process.env.CREDENTIAL_SERVICE_BASE_URL = 'https://credentials.example.com';
       const status = {
         id: 'did:rcw:list-1#5',
         type: 'RevocationList2020Status',
@@ -129,6 +130,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
 
       expect(payloadOf().credentialStatus).toEqual(status);
       expect(signSdJwt.mock.calls[0][2]).not.toContain('credentialStatus');
+      delete process.env.CREDENTIAL_SERVICE_BASE_URL;
     });
 
     it('omits credentialStatus claim when absent', async () => {
@@ -158,7 +160,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
       expect(payloadOf().status).toEqual({
         status_list: {
           idx: 5,
-          uri: 'https://credentials.example.com/credentials/status-list/did:rcw:list-1/token',
+          uri: 'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token',
         },
       });
       // Plaintext like credentialStatus: never selectively disclosable.
@@ -187,7 +189,7 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
       expect(payloadOf().status).toEqual({
         status_list: {
           idx: 5,
-          uri: 'https://credentials.example.com/credentials/status-list/did:rcw:list-1/token',
+          uri: 'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token',
         },
       });
       delete process.env.CREDENTIAL_SERVICE_BASE_URL;
@@ -500,7 +502,7 @@ describe('CredentialFormatService — SD-JWT VC status.status_list (IETF Token S
   it('carries status.status_list = { idx, uri } with the token URL of the allocated list', async () => {
     await sign(credential(), { statusList: { listId: 'did:rcw:list-7', index: 4172 } });
     expect(payloadOf().status).toEqual({
-      status_list: { idx: 4172, uri: 'https://issuer.example/credentials/status-list/did:rcw:list-7/token' },
+      status_list: { idx: 4172, uri: 'https://issuer.example/credentials/status-list/did%3Arcw%3Alist-7/token' },
     });
   });
 
@@ -513,7 +515,7 @@ describe('CredentialFormatService — SD-JWT VC status.status_list (IETF Token S
   it('uses the internal list id, not the (possibly URL) address inside the W3C entry', async () => {
     const cred = credential({ credentialStatus: { statusListCredential: 'https://x.example/l/did%3Arcw%3Alist-7', statusListIndex: '9' } });
     await sign(cred, { statusList: { listId: 'did:rcw:list-7', index: 9 } });
-    expect(payloadOf().status.status_list.uri).toBe('https://issuer.example/credentials/status-list/did:rcw:list-7/token');
+    expect(payloadOf().status.status_list.uri).toBe('https://issuer.example/credentials/status-list/did%3Arcw%3Alist-7/token');
   });
 
   it('with no explicit position, the fallback reads the REVOCATION entry even when a suspension entry comes first', async () => {
@@ -562,7 +564,7 @@ describe('CredentialFormatService — SD-JWT VC status.status_list (IETF Token S
     delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
     process.env.CREDENTIAL_SERVICE_BASE_URL = 'http://credential:3000';
     await sign(credential(), { statusList: { listId: 'did:rcw:l', index: 0 } });
-    expect(payloadOf().status.status_list.uri).toBe('http://credential:3000/credentials/status-list/did:rcw:l/token');
+    expect(payloadOf().status.status_list.uri).toBe('http://credential:3000/credentials/status-list/did%3Arcw%3Al/token');
   });
 
   it('idx 0 is a valid position', async () => {

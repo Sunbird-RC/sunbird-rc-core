@@ -26,7 +26,15 @@ export function statusListBaseUrl(): string {
 // SD-JWT `status.status_list.uri` points here, and the token uses the same URL
 // as its `sub`.
 export function statusListTokenUri(statusListCredential: string): string {
-  return `${publicServiceUrl()}/credentials/status-list/${statusListCredential}/token`;
+  const base = publicServiceUrl();
+  if (!base) {
+    // A uri signed into a credential cannot be corrected later, so refuse to
+    // build one rather than emit a relative or `undefined/...` address.
+    throw new Error(
+      'CREDENTIAL_SERVICE_PUBLIC_URL (or CREDENTIAL_SERVICE_BASE_URL) must be set to build the status list token uri'
+    );
+  }
+  return `${base}/credentials/status-list/${encodeURIComponent(statusListCredential)}/token`;
 }
 
 // Inverse of statusListTokenUri: the local list id, or null for any other address.

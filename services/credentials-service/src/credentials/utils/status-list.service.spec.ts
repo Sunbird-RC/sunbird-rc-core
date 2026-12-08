@@ -1,6 +1,6 @@
 import { inflateSync } from 'zlib';
 import { RevocationListImpl } from '../../revocation-list/revocation-list.impl';
-import { StatusListService } from './status-list.service';
+import { StatusListService, parseStatusListTtl } from './status-list.service';
 
 const BITSTRING = 'BitstringStatusList';
 
@@ -413,12 +413,25 @@ describe('StatusListService — getStatusListCredential', () => {
   it('returns signed credential when found', async () => {
     const prisma = {
       verifiableCredentials: {
-        findUnique: jest.fn().mockResolvedValue({ signed: { id: 'list-1', proof: {} } }),
+        findUnique: jest.fn().mockResolvedValue({ type: ['VerifiableCredential', 'RevocationList2020Credential'], signed: { id: 'list-1', proof: {} } }),
       },
     };
     const service = new StatusListService(prisma as any, {} as any, {} as any);
     const result = await service.getStatusListCredential('list-1');
     expect(result).toEqual({ id: 'list-1', proof: {} });
+  });
+
+  it('returns null for a credential that is not a status list', async () => {
+    const prisma = {
+      verifiableCredentials: {
+        findUnique: jest.fn().mockResolvedValue({
+          type: ['VerifiableCredential', 'ProofOfAge'],
+          signed: { id: 'cred-1', credentialSubject: { name: 'private' } },
+        }),
+      },
+    };
+    const service = new StatusListService(prisma as any, {} as any, {} as any);
+    expect(await service.getStatusListCredential('cred-1')).toBeNull();
   });
 
   it('returns null when not found', async () => {
@@ -544,7 +557,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
     // Token claims per the maintainer's spec.
     expect(payload.iss).toBe(issuer);
     expect(payload.sub).toBe(
-      `https://credentials.example.com/credentials/status-list/${listId}/token`
+      `https://credentials.example.com/credentials/status-list/${encodeURIComponent(listId)}/token`
     );
     expect(payload.ttl).toBe(300);
     expect(payload.exp - payload.iat).toBe(24 * 60 * 60);
@@ -564,7 +577,7 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
       // sub must match the status.status_list.uri in issued credentials:
       // the public URL, not the base URL configured for this suite.
       expect(payloadOf(result.token).sub).toBe(
-        `https://public.example.com/credentials/status-list/${listId}/token`
+        `https://public.example.com/credentials/status-list/${encodeURIComponent(listId)}/token`
       );
     } finally {
       delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
@@ -574,6 +587,33 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
   it('returns null for an unknown status list', async () => {
     const { service } = await makeService();
     expect(await service.getStatusListToken('did:rcw:unknown')).toBeNull();
+  });
+
+  it('does not sign a token for a row that is not a status list', async () => {
+    const { service, signJwt } = await makeService();
+    const prisma: any = (service as any).prisma;
+    prisma.verifiableCredentials.findUnique.mockResolvedValue({
+      id: 'cred-1',
+      issuer,
+      type: ['VerifiableCredential', 'ProofOfAge'],
+      subject: { encodedList: 'looks-like-a-list' },
+    });
+    expect(await service.getStatusListToken('cred-1')).toBeNull();
+    expect(signJwt).not.toHaveBeenCalled();
+  });
+});
+
+describe('parseStatusListTtl', () => {
+  it.each([
+    [undefined, 300],
+    ['', 300],
+    ['abc', 300],
+    ['-5', 300],
+    ['1.5', 300],
+    ['0', 0],
+    ['60', 60],
+  ])('%p -> %p', (raw, expected) => {
+    expect(parseStatusListTtl(raw as string | undefined)).toBe(expected);
   });
 });
 
@@ -666,7 +706,7 @@ describe('StatusListService — published list and IETF token', () => {
     delete process.env.STATUS_LIST_TTL;
     delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
   });
-  const row = { id: 'did:rcw:list-1', issuer: 'did:rcw:issuer', subject: { encodedList: 'ENC1' }, signed: { id: 'did:rcw:list-1' } };
+  const row = { id: 'did:rcw:list-1', type: ['VerifiableCredential', 'BitstringStatusListCredential'], issuer: 'did:rcw:issuer', subject: { encodedList: 'ENC1' }, signed: { id: 'did:rcw:list-1' } };
   const make = (listRow: any = row) => {
     const signJwt = jest.fn().mockResolvedValue('header.payload.sig');
     const decoded = { encodeStatusList2Bit: jest.fn().mockReturnValue('LST') };
@@ -704,7 +744,7 @@ describe('StatusListService — published list and IETF token', () => {
     expect(header).toEqual({ typ: 'statuslist+jwt' });
     expect(payload).toMatchObject({
       iss: 'did:rcw:issuer',
-      sub: 'https://issuer.example/credentials/status-list/did:rcw:list-1/token', // = the uri in the credential
+      sub: 'https://issuer.example/credentials/status-list/did%3Arcw%3Alist-1/token', // = the uri in the credential
       ttl: 120, // seconds
       status_list: { bits: 2, lst: 'LST' },
     });
@@ -713,6 +753,7 @@ describe('StatusListService — published list and IETF token', () => {
   });
 
   it('a signed token is reused while the list is unchanged, and re-signed as soon as it changes', async () => {
+    process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
     const { service, signJwt, findUnique } = make();
     await service.getStatusListToken('did:rcw:list-1');
     await service.getStatusListToken('did:rcw:list-1');
@@ -870,7 +911,7 @@ describe('StatusListService — the list is signed without a proof key, and serv
     const prisma: any = {
       verifiableCredentials: {
         findUnique: jest.fn().mockResolvedValue({
-          subject: { encodedList: 'uH4sI' },
+          type: ['VerifiableCredential', 'BitstringStatusListCredential'], subject: { encodedList: 'uH4sI' },
           signed: { '@context': ['https://www.w3.org/ns/credentials/v2'], id: 'l', proof: real },
         }),
       },
@@ -885,7 +926,7 @@ describe('StatusListService — the list is signed without a proof key, and serv
   it('a list stored with the array form is served with a clean proof (list and token endpoints share the data)', async () => {
     const prisma: any = {
       verifiableCredentials: {
-        findUnique: jest.fn().mockResolvedValue({ subject: { encodedList: 'uH4sI' }, signed: { id: 'l', proof: [{}, real] } }),
+        findUnique: jest.fn().mockResolvedValue({ type: ['VerifiableCredential', 'BitstringStatusListCredential'], subject: { encodedList: 'uH4sI' }, signed: { id: 'l', proof: [{}, real] } }),
       },
     };
     const service = new StatusListService(prisma, {} as any, {} as any);

@@ -43,6 +43,8 @@ maybe('StatusListService against a real database', () => {
     });
 
   beforeAll(async () => {
+    // The token's address needs a base URL (a missing one fails fast).
+    process.env.CREDENTIAL_SERVICE_BASE_URL = process.env.CREDENTIAL_SERVICE_BASE_URL || 'http://localhost:3000';
     prisma = new PrismaClient({ datasources: { db: { url } } });
     service = new StatusListService(prisma, new RevocationListImpl(), identity);
     // Remove what earlier runs of this spec left behind: reconciliation walks every

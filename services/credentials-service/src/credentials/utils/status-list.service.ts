@@ -14,6 +14,20 @@ export interface StatusCheckOutcome {
   reason?: string;
 }
 
+// STATUS_LIST_TTL=0 is honoured (no caching); only an unset, empty or
+// invalid value falls back to 300.
+export function parseStatusListTtl(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 300;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : 300;
+}
+// Status lists are stored as the legacy W3C RevocationList2020 credential or
+// as a Bitstring Status List credential. Anything else is not a list and must
+// never be served or signed through the public list routes.
+const STATUS_LIST_VC_TYPES = ['RevocationList2020Credential', 'BitstringStatusListCredential'];
+const isStatusListVc = (vc: { type?: string[] } | null | undefined): boolean =>
+  !!vc?.type?.some((t) => STATUS_LIST_VC_TYPES.includes(t));
+
 const MAX_CAS_ATTEMPTS = 5;
 const MAX_RANDOM_TRIES = 50;
 const BITSTRING = 'BitstringStatusList';
@@ -29,7 +43,7 @@ const baseUrl = () => statusListBaseUrl();
 const minListLength = () => Number(process.env.STATUS_LIST_MIN_LENGTH) || 131072;
 // How long a verifier may cache a list, in seconds. Published as the W3C list's
 // `ttl` (milliseconds), the IETF token's `ttl` (seconds) and Cache-Control max-age.
-const listTtlSeconds = () => Number(process.env.STATUS_LIST_TTL) || 300;
+const listTtlSeconds = () => parseStatusListTtl(process.env.STATUS_LIST_TTL);
 const TOKEN_EXP_SECONDS = 24 * 60 * 60;
 // A revocation still not on its list after this long raises an alert.
 const alertAfterMs = () => Number(process.env.STATUS_SYNC_ALERT_AFTER_MS) || 15 * 60 * 1000;
@@ -487,14 +501,14 @@ export class StatusListService {
 
   async getStatusListCredential(id: string) {
     const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id } });
-    if (!listVc) return null;
+    if (!listVc || !isStatusListVc(listVc)) return null;
     return repairSignedList(listVc.signed as any);
   }
 
   // W3C list plus what the HTTP layer needs to serve it cacheably.
   async getStatusListCredentialWithMeta(id: string) {
     const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id } });
-    if (!listVc) return null;
+    if (!listVc || !isStatusListVc(listVc)) return null;
     const encodedList = (listVc.subject as any)?.encodedList ?? '';
     return {
       signed: repairSignedList(listVc.signed as any),
@@ -513,7 +527,8 @@ export class StatusListService {
     id: string
   ): Promise<{ token: string; ttl: number; etag: string } | null> {
     const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id } });
-    if (!listVc) return null;
+    // The token is signed with the issuer's key: sign status lists only.
+    if (!listVc || !isStatusListVc(listVc)) return null;
     const encodedList = (listVc.subject as any)?.encodedList;
     if (!encodedList) return null;
     // The token is built from a revocation list (plus the database's suspended

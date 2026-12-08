@@ -141,8 +141,9 @@ export class CredentialFormatService {
       ...(credInReq.expirationDate ? { exp: this.toEpoch(credInReq.expirationDate) } : {}),
       vct: opts.vct || (credInReq.type && credInReq.type[credInReq.type.length - 1]) || 'VerifiableCredential',
       jti: credInReq.id,
+      ...subject,
       // Revocation status must stay plaintext (never disclosable) so a verifier
-      // holding only the SD-JWT can check it. Placed before ...subject so an
+      // holding only the SD-JWT can check it. Placed after ...subject so an
       // arbitrary subject claim cannot clobber it.
       ...(credInReq.credentialStatus
         ? { credentialStatus: credInReq.credentialStatus }
@@ -151,7 +152,6 @@ export class CredentialFormatService {
       // List claim (draft-ietf-oauth-status-list), not the W3C entry above —
       // mirror the same allocation as `status.status_list`, also plaintext.
       ...(statusListClaim ? { status: statusListClaim } : {}),
-      ...subject,
       // Key binding must be expressed the same way the wallet requested it.
       // A DID-bound request (proof header carried a `kid`) has to be echoed as
       // `cnf.kid`: a conformant holder only accepts `cnf.jwk` for a request it
