@@ -30,17 +30,9 @@ KEY_PROVIDER=vault-transit
 VAULT_TRANSIT_MOUNT=transit    # optional
 ```
 
-**Docker Compose:** `setup_vault.sh` and `enable-v2.sh` enable Transit.
+**Docker Compose:** `setup_vault.sh` and `enable-v2.sh` enable Transit and set `VAULT_TOKEN`.
 
 **Kubernetes:** enable Transit once (`vault secrets enable transit`).
-
-**Vault token:** in production, give identity-service a token with only this policy (`transit` is the mount):
-
-```hcl
-path "transit/keys/+"          { capabilities = ["create", "update", "read"] }
-path "transit/sign/+"          { capabilities = ["update"] }
-path "transit/sign/+/sha2-256" { capabilities = ["update"] }
-```
 
 ## 4. Azure Key Vault / Managed HSM
 
