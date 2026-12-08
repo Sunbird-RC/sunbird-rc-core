@@ -308,3 +308,22 @@ describe('CredentialsService.issueCredential', () => {
     });
   });
 });
+
+describe('CredentialsService signature libraries', () => {
+  it('concurrent callers share one load, so none sees a half-loaded set', async () => {
+    const { service } = build();
+    const first = service.init();
+    expect(service.init()).toBe(first);
+    await first;
+    expect((service as any).map.vc).toBeDefined();
+  });
+
+  it('a failed load is not remembered, the next call tries again', async () => {
+    const { service } = build();
+    await service.init();
+    (service as any).librariesLoading = null;
+    jest.spyOn(service as any, 'loadLibraries').mockRejectedValueOnce(new Error('import failed'));
+    await expect(service.init()).rejects.toThrow('import failed');
+    await expect(service.init()).resolves.toBeUndefined();
+  });
+});

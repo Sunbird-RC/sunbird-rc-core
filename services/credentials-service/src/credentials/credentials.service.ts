@@ -78,10 +78,22 @@ export class CredentialsService {
     private readonly credentialFormatService: CredentialFormatService,
     private readonly statusListService: StatusListService
   ) {
-    this.init();
+    this.init().catch(() => undefined);
   }
 
-  async init() {
+  private librariesLoading: Promise<void> | null = null;
+
+  init(): Promise<void> {
+    if (!this.librariesLoading) {
+      this.librariesLoading = this.loadLibraries().catch((err) => {
+        this.librariesLoading = null;
+        throw err;
+      });
+    }
+    return this.librariesLoading;
+  }
+
+  private async loadLibraries() {
     const vc = await import('@digitalbazaar/vc');
     const { Ed25519VerificationKey2020 } = await import('@digitalbazaar/ed25519-verification-key-2020');
     const { Ed25519Signature2020 } = await import('@digitalbazaar/ed25519-signature-2020');
@@ -452,6 +464,7 @@ export class CredentialsService {
     // signature is checked and replay is not (existing behaviour for no options).
     const challenge = options?.challenge ?? proof.challenge;
     const domain = options?.domain ?? proof.domain;
+    await this.init();
     const result = await this.map.vc.verify({
       presentation: vp,
       challenge,
@@ -677,12 +690,12 @@ export class CredentialsService {
     }
     if(signatureType === "DataIntegrityProof") {
       // The verifier reads the public key from the verification method via the document loader.
-      if(!this.map.DataIntegrityProof) await this.init();
+      await this.init();
       const suites = {"ecdsa-rdfc-2019": this.map.ecdsaRdfc2019, "eddsa-rdfc-2022": this.map.eddsaRdfc2022};
       if(!suites[cryptosuite]) throw new NotFoundException(`Cryptosuite '${cryptosuite}' not supported`);
       return new this.map.DataIntegrityProof({cryptosuite: suites[cryptosuite]});
     }
-    if(!this.map[verificationMethod?.type]) await this.init();
+    await this.init();
     if(!this.map[verificationMethod?.type]) throw new NotFoundException("Library not loaded");
     let keyPair = await this.map[verificationMethod?.type].from(verificationMethod);
     return new this.map[signatureType]({ key: keyPair });
