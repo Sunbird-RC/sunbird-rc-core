@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { loadConfig, type RelatedEntitySpec } from '../config/configuration';
 import type { ClaimSource } from '../oid4vci/registry-claims.util';
+import { AmbiguousSubjectError } from '../claims/claim-source.interface';
 
 /**
  * Reads entity records from the Sunbird RC registry.
@@ -107,6 +108,9 @@ export class RegistryClient {
     }
 
     const [subject, ...relatedRecords] = await Promise.all([
+      // Fetches two rows so a second match is detected: it means the key does not
+      // identify a single record, and picking either would issue one holder's data
+      // on another's behalf.
       this.search(
         subjectEntity,
         {
@@ -115,8 +119,11 @@ export class RegistryClient {
             ? { [subjectScopeField]: { eq: subjectScopeValue } }
             : {}),
         },
-        1,
-      ).then((rows) => rows[0]),
+        2,
+      ).then((rows) => {
+        if (rows.length > 1) throw new AmbiguousSubjectError('registry', subjectId);
+        return rows[0];
+      }),
       ...related.map((spec) =>
         this.search(spec.entity, { [subjectKey]: { eq: subjectId } })
           // An entity a deployment has not created answers 4xx. That must not
@@ -142,7 +149,18 @@ export class RegistryClient {
     rows: Record<string, any>[],
     spec: RelatedEntitySpec,
   ): Record<string, any> | undefined {
-    if (!spec.orderBy) return rows[0];
+    if (!spec.orderBy) {
+      // Registry order is not a stable choice, so a holder with several records
+      // could get a different one from one request to the next.
+      if (rows.length > 1) {
+        this.logger.warn(
+          `${spec.entity} has ${rows.length} records for this subject and no orderBy is configured ` +
+            `in REGISTRY_RELATED_ENTITIES: the credential may describe any of them. ` +
+            `Set an order field, e.g. ${spec.entity}:year:desc.`,
+        );
+      }
+      return rows[0];
+    }
     const dir = spec.ascending ? 1 : -1;
     // Numeric where both sides are numeric (years, sequence numbers), string
     // otherwise (ISO dates sort correctly as strings, which covers most of the

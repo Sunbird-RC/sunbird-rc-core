@@ -69,6 +69,21 @@ export class SubjectNotFoundError extends Error {
 }
 
 /**
+ * More than one record carries the subject's key. Distinct from "not found" because
+ * the fix is different (deduplicate the records, or scope the lookup), and because
+ * issuing from an arbitrary one of them could hand a holder someone else's data.
+ */
+export class AmbiguousSubjectError extends Error {
+  constructor(
+    readonly source: string,
+    readonly subjectId: string,
+  ) {
+    super(`${source}: more than one record matches subject '${subjectId}'`);
+    this.name = 'AmbiguousSubjectError';
+  }
+}
+
+/**
  * No claim source is configured for a credential type, so nothing can be issued
  * from a login alone. Not an error state for the deployment: an authority may
  * deliberately issue only through `POST /oid4vc/offer`, where its own backend

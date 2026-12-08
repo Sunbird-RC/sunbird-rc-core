@@ -135,6 +135,18 @@ Legend: **solid arrow = request**, **dashed arrow = response**.
 5. **Registry/Issuer → oid4vc-service**: `POST /oid4vc/offer` `{credential_configuration_id, format, claims}` — fire-and-forget, fail-open
 6. **oid4vc-service → Registry/Issuer**: `{offer_id, credential_offer_uri, credential_offer, qr_data}`
 
+Optional body fields: `tx_code_required: true` (pre-authorized grant only) makes
+the holder enter a 6-digit transaction code at the token endpoint, and the
+response then carries `tx_code` beside `credential_offer`. `grant:
+"authorization_code"` creates an offer for the authorization code flow (§3.6).
+
+**Delivering the transaction code.** The `tx_code` is returned once, to the
+authenticated caller, in its own field. It is never in `credential_offer`,
+`credential_offer_uri`, `qr_data`, the dereferenced offer or the logs. The
+integrating system must send it to the holder over a different channel from the
+offer (SMS, email, in person). A code sent together with the offer proves nothing
+about who received it.
+
 `credential_configuration_id` can be either the schema's stable `schemaId`
 (e.g. `did:schema:...` — always unambiguous, recommended) or its display
 `name` (kept for convenience; falls back to whichever schema variant
@@ -152,6 +164,18 @@ actually supports the requested `format` if multiple schemas share a name).
 The `pre-authorized_code` is single-use — an atomic store `GETDEL` consumes
 it; a replayed code returns `400 invalid_grant: bad or used code`.
 
+When the offer requires a transaction code, the token request carries `tx_code`
+(`user_pin` in draft-13 mode):
+
+- correct: the access token is minted.
+- missing: `400 invalid_request: missing tx_code`. No attempt is spent.
+- wrong: `400 invalid_grant: wrong tx_code`. Each offer allows 3 wrong attempts,
+  and the third ends the offer. A guess does not extend the offer's lifetime.
+
+The offer is consumed when the credential is issued, so one offer yields one
+credential. If signing fails the offer is restored for a retry within its
+original lifetime.
+
 #### 3.5 Credential request (proof-of-possession)
 12. **Wallet → oid4vc-service**: `POST /oid4vc/credential`, `Authorization: Bearer <access_token>`, body `{proof: {proof_type: "jwt", jwt: <PoP JWT>}}`
 13. **oid4vc-service**: verifies the PoP JWT (`aud` == issuer public URL, `nonce` == live single-use `c_nonce`; resolves holder DID via `kid` or accepts an inline `jwk`/`did:jwk`)
@@ -159,6 +183,39 @@ it; a replayed code returns `400 invalid_grant: bad or used code`.
 15. **credentials-service → identity-service**: format-appropriate signing call
 16. **credentials-service → oid4vc-service**: signed VC (format-aware envelope)
 17. **oid4vc-service → Wallet**: `{credential, c_nonce, format}`
+
+#### 3.6 Authorization code flow (any OIDC provider)
+
+An offer created with `grant: "authorization_code"` carries no claims and no
+secret. It names the authorization server and starts the flow. This service
+implements no `/authorize`: any OIDC provider that issues JWT access tokens
+(`OIDC_ISSUER`) is the authorization server.
+
+1. The wallet reads `authorization_servers` from the issuer metadata and runs
+   authorization code + PKCE `S256` against the provider. The holder signs in there.
+2. The wallet calls `POST /oid4vc/nonce`, then `POST /oid4vc/credential` with the
+   provider's access token and a proof JWT.
+3. The service validates the token (signature, `iss`, `exp`, and `aud` when
+   `OIDC_AUDIENCE` is set), then optionally the credential scope
+   (`OIDC_ENFORCE_CREDENTIAL_SCOPE`) and a verified claim
+   (`OIDC_SUBJECT_VERIFIED_CLAIM`).
+4. The holder's record is found with the token's `OIDC_SUBJECT_CLAIM`, never with
+   anything the wallet sends: from the registry (`REGISTRY_SUBJECT_KEY`,
+   optionally narrowed by `REGISTRY_SUBJECT_SCOPE_FIELD`/`_VALUE`) or from the
+   authority's own endpoint (a `CLAIM_SOURCE_<NAME>_URL` claim source). No record
+   or more than one matching record is refused with `credential_request_denied`.
+
+**PKCE** is enforced by the provider. For Keycloak the wallet client sets
+`pkce.code.challenge.method` to `S256`; `imports/realm-export.json` includes a
+sample `oid4vci-wallet` client with an audience mapper. Confirm against the
+provider that it refuses an authorization request with no `code_challenge`, one
+with `code_challenge_method=plain`, and a token request with a wrong
+`code_verifier`. At startup the service logs an error when the provider's
+discovery document does not list `S256`, and a warning when `OIDC_AUDIENCE` is unset.
+
+**Replay.** The offer only starts the flow and is not consumed. Replay is stopped
+by the provider's single-use, short-lived authorization code, PKCE, the
+single-use `c_nonce` and the holder proof.
 
 ### OID4VP — Presentation Verification
 
@@ -241,6 +298,9 @@ claims satisfy exactly what the verifier asked for via DCQL.
 | `ENABLE_AUTH` | `false` | require a Keycloak bearer token on `POST /oid4vc/offer` — see §4.1.1 |
 | `JWKS_URI` | *(blank)* | realm key set, e.g. `http://keycloak:8080/auth/realms/sunbird-rc/protocol/openid-connect/certs`. **Required** when `ENABLE_AUTH=true` |
 | `AUTH_ISSUER` | *(blank → derived from `JWKS_URI`)* | comma-separated list of accepted token `iss` values |
+| `OIDC_AUDIENCE` | *(blank)* | require this value in the `aud` of provider access tokens (authorization code flow). Unset accepts tokens issued for any application and logs a startup warning. Set it to `PUBLIC_URL` and add the audience at the provider. |
+| `OIDC_ENFORCE_CREDENTIAL_SCOPE` | `false` | require the token's `scope` to include the requested credential's scope (the `scope` published in issuer metadata). Leave off for wallets that authorise with `authorization_details`. |
+| `OIDC_SUBJECT_VERIFIED_CLAIM` | *(blank)* | token claim that must be `true` before the subject claim is trusted, e.g. `email_verified` when records are keyed on email |
 
 #### 4.1.1 Keycloak bearer auth on offer creation
 
@@ -815,6 +875,13 @@ content) for wallets to verify the template hasn't been tampered with. When
   token and fails open, so `ENABLE_AUTH=true` together with
   `oid4vc_enabled=true` silently stops registry-triggered offers. See the
   callout in §4.1.1.
+- **Authorization code flow.** Require PKCE `S256` on every wallet client at the
+  OIDC provider, set `OIDC_AUDIENCE` and have the provider add it to access
+  tokens, and consider `OIDC_ENFORCE_CREDENTIAL_SCOPE` and
+  `OIDC_SUBJECT_VERIFIED_CLAIM` (§3.6). Keep records unique per
+  `OIDC_SUBJECT_CLAIM` value, or scope the lookup; duplicates are refused.
+- **Transaction codes.** Send the `tx_code` to the holder over a different channel
+  from the offer (§3.2).
 - **TLS + rate limiting on the public gateway.** OID4VCI/OID4VP both assume
   HTTPS in their metadata URLs and PoP/request-object audience checks. Add
   rate limiting at minimum on `/oid4vc/token`, `/oid4vc/credential`,
@@ -861,6 +928,27 @@ curl -s https://<your-domain>/.well-known/openid-credential-issuer
 Then apply the network-restriction and TLS/rate-limiting items above at the
 nginx layer before exposing publicly, and opt in the schemas you intend to
 issue via `oid4vciConfig` ([§4.3](#43-credential-schema)).
+
+### 8.3 Upgrade notes
+
+Behaviour changes to check before upgrading an existing deployment:
+
+- **SD-JWT format id.** In final 1.0 mode the SD-JWT format is `dc+sd-jwt`, and a
+  multi-format credential configuration id ends in `_dc+sd-jwt` (not `_vc+sd-jwt`).
+  `DRAFT13_COMPAT_MODE=true` keeps `vc+sd-jwt`. Both are accepted in requests.
+- **Proof `typ`.** In final mode the key proof must carry `typ: openid4vci-proof+jwt`.
+  Draft-13 mode still accepts a proof without it.
+- **Deferred credentials.** A deferred transaction is bound to the access token that
+  opened it. Transactions stored before the upgrade are refused.
+- **W3C `@context` URL.** A credential signed as a JWT (`jwt_vc_json`) carries
+  `<PUBLIC_URL>/contexts/<type>` in its `@context`. `INTERNAL_URL` appears only in
+  `ldp_vc` credentials while they are signed, and is replaced by `PUBLIC_URL` in the
+  response. Credentials already issued keep the URL they were signed with, so
+  re-issue them if they hold an `INTERNAL_URL` host. Wallets such as Paradym reject
+  a context host without a TLD.
+- **Default format.** An offer that names no `format` uses the schema's first
+  format, which is `ldp_vc` for most schemas. Pass `format` explicitly when the
+  target wallet does not support it.
 
 ---
 

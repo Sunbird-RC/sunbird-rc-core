@@ -227,6 +227,13 @@ export interface Oid4vcConfig {
     enabled: boolean;
     /** The provider's `iss`, published in metadata as the authorization server. */
     issuer: string;
+    /**
+     * Where THIS service reaches the provider's discovery document. Equals `issuer`
+     * unless the provider is also reachable on an in-cluster address
+     * (KEYCLOAK_INTERNAL_URL), because `issuer` is the browser-facing URL and may
+     * not resolve from inside a container.
+     */
+    discoveryIssuer: string;
     /** Where to fetch the provider's keys. Empty: read `jwks_uri` from discovery. */
     jwksUri: string;
     /** Claim holding the roles: a claim name, or a dotted path into the token. */
@@ -235,6 +242,17 @@ export interface Oid4vcConfig {
     subjectClaim: string;
     /** Expected `aud`; empty accepts any audience (Keycloak's default is azp-only). */
     audience: string;
+    /**
+     * Require the access token's scope to include the requested credential's
+     * published scope. Off by default: wallets that authorise with
+     * `authorization_details` instead of `scope` carry none.
+     */
+    enforceCredentialScope: boolean;
+    /**
+     * Token claim that must be true for the subject claim to be trusted, for
+     * example `email_verified` when the registry is keyed on email. Empty: no check.
+     */
+    verifiedClaim: string;
   };
   /**
    * How the credential issuer presents itself in its own metadata
@@ -387,6 +405,8 @@ export const loadConfig = (): Oid4vcConfig => ({
     // variable it was missing.
     subjectClaim: process.env.OIDC_SUBJECT_CLAIM || process.env.KEYCLOAK_SUBJECT_CLAIM || '',
     audience: process.env.OIDC_AUDIENCE || process.env.KEYCLOAK_AUDIENCE || '',
+    enforceCredentialScope: process.env.OIDC_ENFORCE_CREDENTIAL_SCOPE === 'true',
+    verifiedClaim: (process.env.OIDC_SUBJECT_VERIFIED_CLAIM || '').trim(),
   },
   issuerDisplay: {
     name: (process.env.ISSUER_DISPLAY_NAME || '').trim(),
@@ -446,16 +466,23 @@ function oidcProvider() {
   const issuer = trim(process.env.OIDC_ISSUER);
   const rolesClaim = (process.env.OIDC_ROLES_CLAIM || 'realm_access.roles').trim();
   if (issuer) {
-    return { enabled: true, issuer, jwksUri: trim(process.env.OIDC_JWKS_URI), rolesClaim };
+    return {
+      enabled: true,
+      issuer,
+      discoveryIssuer: issuer,
+      jwksUri: trim(process.env.OIDC_JWKS_URI),
+      rolesClaim,
+    };
   }
   const kcPublic = trim(process.env.KEYCLOAK_PUBLIC_URL);
-  if (!kcPublic) return { enabled: false, issuer: '', jwksUri: '', rolesClaim };
+  if (!kcPublic) return { enabled: false, issuer: '', discoveryIssuer: '', jwksUri: '', rolesClaim };
   const realm = process.env.KEYCLOAK_REALM || 'sunbird-rc';
   // `iss` is the browser-facing URL; keys may be fetched in-cluster.
   const kcInternal = trim(process.env.KEYCLOAK_INTERNAL_URL) || kcPublic;
   return {
     enabled: true,
     issuer: `${kcPublic}/realms/${realm}`,
+    discoveryIssuer: `${kcInternal}/realms/${realm}`,
     jwksUri: trim(process.env.OIDC_JWKS_URI) || `${kcInternal}/realms/${realm}/protocol/openid-connect/certs`,
     rolesClaim,
   };

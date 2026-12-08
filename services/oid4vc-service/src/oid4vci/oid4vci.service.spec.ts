@@ -75,8 +75,9 @@ describe('Oid4vciService', () => {
 
       expect(supported['did:schema:teacher_ldp_vc']).toBeDefined();
       expect(supported['did:schema:teacher_ldp_vc']).not.toHaveProperty('vct');
-      expect(supported['did:schema:teacher_vc+sd-jwt']).toBeDefined();
-      expect(supported['did:schema:teacher_vc+sd-jwt'].vct).toBe(
+      expect(supported['did:schema:teacher_dc+sd-jwt']).toBeDefined();
+      expect(supported['did:schema:teacher_dc+sd-jwt'].format).toBe('dc+sd-jwt');
+      expect(supported['did:schema:teacher_dc+sd-jwt'].vct).toBe(
         normalizeVct('Teacher Credential', 'https://issuer.example'),
       );
     });
@@ -181,9 +182,43 @@ describe('Oid4vciService', () => {
         claims: {},
       });
 
+      // The legacy suffix is accepted on input; final 1.0 publishes the new one.
       expect(res.credential_offer.credential_configuration_ids).toEqual([
-        'did:schema:teacher_vc+sd-jwt',
+        'did:schema:teacher_dc+sd-jwt',
       ]);
+    });
+
+    it('accepts the new dc+sd-jwt suffix on input too', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([
+        makeSchemaConfig({ formats: ['ldp_vc', 'dc+sd-jwt'] }),
+      ]);
+
+      const res: any = await makeService().createOffer({
+        credential_configuration_id: 'did:schema:teacher_dc+sd-jwt',
+        claims: {},
+      });
+
+      expect(res.credential_offer.credential_configuration_ids).toEqual([
+        'did:schema:teacher_dc+sd-jwt',
+      ]);
+    });
+
+    it('draft-13 mode publishes and offers the legacy vc+sd-jwt spelling', async () => {
+      process.env.DRAFT13_COMPAT_MODE = 'true';
+      schema.getOid4vciConfigs.mockResolvedValue([
+        makeSchemaConfig({ formats: ['ldp_vc', 'dc+sd-jwt'] }),
+      ]);
+      const service = makeService();
+
+      const meta: any = await service.issuerMetadata();
+      const offer: any = await service.createOffer({
+        credential_configuration_id: 'did:schema:teacher_dc+sd-jwt',
+        claims: {},
+      });
+
+      expect(meta.credentials_supported['did:schema:teacher_vc+sd-jwt'].format).toBe('vc+sd-jwt');
+      expect(meta.credentials_supported['did:schema:teacher_dc+sd-jwt']).toBeUndefined();
+      expect(offer.credential_offer.credentials).toEqual(['did:schema:teacher_vc+sd-jwt']);
     });
 
     it('falls back to name-based match, preferring a candidate supporting body.format', async () => {
@@ -200,7 +235,7 @@ describe('Oid4vciService', () => {
       });
 
       expect(res.credential_offer.credential_configuration_ids).toEqual([
-        'did:schema:new_vc+sd-jwt',
+        'did:schema:new_dc+sd-jwt',
       ]);
     });
 
@@ -235,17 +270,56 @@ describe('Oid4vciService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('rejects tx_code_required: true (not implemented)', async () => {
+    it('tx_code_required returns the PIN beside the offer, and the offer only hints at it', async () => {
       schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
       const service = makeService();
 
-      await expect(
-        service.createOffer({
-          credential_configuration_id: 'did:schema:teacher',
-          claims: {},
-          tx_code_required: true,
-        }),
-      ).rejects.toThrow(/tx_code_required is not yet implemented/);
+      const res: any = await service.createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: {},
+        tx_code_required: true,
+      });
+
+      expect(res.tx_code).toMatch(/^\d{6}$/);
+      const grant = res.credential_offer.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code'];
+      expect(grant.tx_code).toEqual({ input_mode: 'numeric', length: 6 });
+      // The dereferenced offer carries the same hint and no PIN either.
+      const dereferenced: any = await service.getOffer(res.offer_id);
+      expect(
+        dereferenced.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code'].tx_code,
+      ).toEqual({ input_mode: 'numeric', length: 6 });
+    });
+
+    it('an offer without tx_code_required returns no tx_code', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+
+      const res: any = await makeService().createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: {},
+      });
+
+      expect(res).not.toHaveProperty('tx_code');
+    });
+
+    it('stores a code entry with 3 attempts and an expiry', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+      const res: any = await makeService().createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: {},
+        tx_code_required: true,
+      });
+      const code =
+        res.credential_offer.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code'][
+          'pre-authorized_code'
+        ];
+
+      const entry: any = await store.get(`oid4vc:code:${code}`);
+
+      expect(entry).toEqual({
+        offerId: res.offer_id,
+        attemptsLeft: 3,
+        expiresAt: expect.any(Number),
+      });
     });
 
     it('happy path stores the session and returns offer_id/credential_offer/qr_data', async () => {
@@ -363,19 +437,95 @@ describe('Oid4vciService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('rejects a valid code whose session has txCodeRequired: true', async () => {
-      const { service, created } = await createSession({ txCodeRequired: true });
-      const offer: any = await service.getOffer(created.offer_id);
-      const preAuthCode = offer.grants['urn:ietf:params:oauth:grant-type:pre-authorized_code'][
-        'pre-authorized_code'
-      ];
+    describe('tx_code', () => {
+      const GRANT = 'urn:ietf:params:oauth:grant-type:pre-authorized_code';
 
-      await expect(
-        service.token({
-          grant_type: 'urn:ietf:params:oauth:grant-type:pre-authorized_code',
-          'pre-authorized_code': preAuthCode,
-        }),
-      ).rejects.toThrow(BadRequestException);
+      async function createTxOffer() {
+        schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig()]);
+        const service = makeService();
+        const created: any = await service.createOffer({
+          credential_configuration_id: 'did:schema:teacher',
+          claims: { name: 'Alice' },
+          tx_code_required: true,
+        });
+        const code = created.credential_offer.grants[GRANT]['pre-authorized_code'];
+        const redeem = (tx?: string, extra: Record<string, any> = {}) =>
+          service.token({
+            grant_type: GRANT,
+            'pre-authorized_code': code,
+            ...(tx !== undefined ? { tx_code: tx } : {}),
+            ...extra,
+          });
+        const wrong = created.tx_code === '000000' ? '000001' : '000000';
+        return { service, created, code, redeem, wrong };
+      }
+
+      it('the correct tx_code mints an access token', async () => {
+        const { created, redeem } = await createTxOffer();
+
+        const res = await redeem(created.tx_code);
+
+        expect(res.access_token).toBe('minted.access.token');
+      });
+
+      it('draft-13 user_pin is accepted as the transaction code', async () => {
+        const { created, redeem } = await createTxOffer();
+
+        const res = await redeem(undefined, { user_pin: created.tx_code });
+
+        expect(res.access_token).toBe('minted.access.token');
+      });
+
+      it('a wrong tx_code is invalid_grant and the correct one still works afterwards', async () => {
+        const { created, redeem, wrong } = await createTxOffer();
+
+        await expect(redeem(wrong)).rejects.toThrow('invalid_grant: wrong tx_code');
+        const res = await redeem(created.tx_code);
+
+        expect(res.access_token).toBe('minted.access.token');
+      });
+
+      it('three wrong attempts kill the offer, even for the correct tx_code', async () => {
+        const { created, code, redeem, wrong } = await createTxOffer();
+
+        for (let i = 0; i < 3; i++) {
+          await expect(redeem(wrong)).rejects.toThrow('invalid_grant: wrong tx_code');
+        }
+
+        await expect(redeem(created.tx_code)).rejects.toThrow('invalid_grant: bad or used code');
+        expect(await store.get(`oid4vc:offer:${created.offer_id}`)).toBeNull();
+        expect(await store.get(`oid4vc:code:${code}`)).toBeNull();
+      });
+
+      it('a missing tx_code is invalid_request and does not spend an attempt', async () => {
+        const { created, redeem } = await createTxOffer();
+
+        for (let i = 0; i < 4; i++) {
+          await expect(redeem()).rejects.toThrow('invalid_request: missing tx_code');
+        }
+        const res = await redeem(created.tx_code);
+
+        expect(res.access_token).toBe('minted.access.token');
+      });
+
+      it('a wrong guess does not extend the offer lifetime', async () => {
+        const { code, redeem, wrong } = await createTxOffer();
+        const before: any = await store.get(`oid4vc:code:${code}`);
+
+        await expect(redeem(wrong)).rejects.toThrow('invalid_grant: wrong tx_code');
+        const after: any = await store.get(`oid4vc:code:${code}`);
+
+        expect(after.expiresAt).toBe(before.expiresAt);
+        expect(after.attemptsLeft).toBe(2);
+      });
+
+      it('two parallel redemptions with the correct tx_code: exactly one succeeds', async () => {
+        const { created, redeem } = await createTxOffer();
+
+        const results = await Promise.allSettled([redeem(created.tx_code), redeem(created.tx_code)]);
+
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      });
     });
 
     it('happy path mints an access token and returns the token response; code is single-use', async () => {
@@ -523,6 +673,83 @@ describe('Oid4vciService', () => {
       expect(created).toBeDefined();
     });
 
+    it('treats an offer stored with the legacy vc+sd-jwt format as dc+sd-jwt', async () => {
+      schema.getOid4vciConfigs.mockResolvedValue([makeSchemaConfig({ formats: ['dc+sd-jwt'] })]);
+      const service = makeService();
+      const created = await service.createOffer({
+        credential_configuration_id: 'did:schema:teacher',
+        claims: { name: 'Alice' },
+      });
+      const session = await store.get<any>(`oid4vc:offer:${created.offer_id}`);
+      await store.set(`oid4vc:offer:${created.offer_id}`, { ...session, format: 'vc+sd-jwt' }, 600);
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: created.offer_id }, source: 'preauth' });
+      const nonce = await service.issueNonce();
+      const proofJwt = `${Buffer.from(JSON.stringify({ alg: 'ES256' })).toString('base64url')}.${Buffer.from(
+        JSON.stringify({ nonce }),
+      ).toString('base64url')}.sig`;
+      pop.verifyJwtProof.mockResolvedValue({ valid: true, holderDid: 'did:jwk:holder1' });
+      credentials.issue.mockResolvedValue({ credential: { id: 'vc-1' } });
+
+      await service.credential('Bearer tok', { proof: { jwt: proofJwt } });
+
+      const issueArg = credentials.issue.mock.calls[0][0];
+      expect(issueArg.format).toBe('dc+sd-jwt');
+      expect(issueArg.vct).toBe(normalizeVct('Teacher Credential', 'https://issuer.example'));
+    });
+
+    describe('one offer, one credential', () => {
+      async function readyToIssue() {
+        const { service, created } = await seedOfferAndToken();
+        pop.verifyJwtProof.mockResolvedValue({ valid: true, holderDid: 'did:jwk:holder1' });
+        credentials.issue.mockResolvedValue({ credential: { id: 'vc-1' } });
+        const request = async () => {
+          const nonce = await service.issueNonce();
+          const proofJwt = `${Buffer.from(JSON.stringify({ alg: 'ES256' })).toString('base64url')}.${Buffer.from(
+            JSON.stringify({ nonce }),
+          ).toString('base64url')}.sig`;
+          return service.credential('Bearer tok', { proof: { jwt: proofJwt } });
+        };
+        return { created, request };
+      }
+
+      it('a second credential request on the same offer is refused, with a fresh nonce and proof', async () => {
+        const { request } = await readyToIssue();
+
+        await request();
+
+        await expect(request()).rejects.toThrow('Offer session expired');
+        expect(credentials.issue).toHaveBeenCalledTimes(1);
+      });
+
+      it('the offer is gone from the store after issuance', async () => {
+        const { created, request } = await readyToIssue();
+
+        await request();
+
+        expect(await store.get(`oid4vc:offer:${created.offer_id}`)).toBeNull();
+      });
+
+      it('two concurrent requests issue exactly one credential', async () => {
+        const { request } = await readyToIssue();
+
+        const results = await Promise.allSettled([request(), request()]);
+
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        expect(credentials.issue).toHaveBeenCalledTimes(1);
+      });
+
+      it('a signing failure puts the offer back so the wallet can retry', async () => {
+        const { created, request } = await readyToIssue();
+        credentials.issue.mockRejectedValueOnce(new Error('credentials-service down'));
+
+        await expect(request()).rejects.toThrow('credentials-service down');
+        expect(await store.get(`oid4vc:offer:${created.offer_id}`)).not.toBeNull();
+
+        const res = await request();
+        expect(res.credential).toEqual({ id: 'vc-1' });
+      });
+    });
+
     it('passes schema-config disclosable through to credentials.issue', async () => {
       schema.getOid4vciConfigs.mockResolvedValue([
         makeSchemaConfig({ disclosable: ['name', 'birthdate'] }),
@@ -577,11 +804,46 @@ describe('Oid4vciService', () => {
       const txId = 'txn-1';
       await store.set(
         `oid4vc:deferred:${txId}`,
-        { offerId: created.offer_id, holderDid: 'did:jwk:holder1', holderJwk: { kty: 'EC' } },
+        {
+          offerId: created.offer_id,
+          tokenSub: created.offer_id,
+          holderDid: 'did:jwk:holder1',
+          holderJwk: { kty: 'EC' },
+        },
         600,
       );
       return { service, txId };
     }
+
+    it('rejects a transaction polled with a different access token', async () => {
+      const { service, txId } = await seedDeferredTxn();
+      tokens.validateAccessToken.mockResolvedValue({ payload: { sub: 'someone-else' }, source: 'preauth' });
+
+      await expect(service.deferred('Bearer tok', { transaction_id: txId })).rejects.toThrow(
+        /belongs to another access token/,
+      );
+    });
+
+    it('rejects a transaction stored without a tokenSub (fails closed)', async () => {
+      const { service, txId } = await seedDeferredTxn();
+      const txn = await store.get<any>(`oid4vc:deferred:${txId}`);
+      delete txn.tokenSub;
+      await store.set(`oid4vc:deferred:${txId}`, txn, 600);
+
+      await expect(service.deferred('Bearer tok', { transaction_id: txId })).rejects.toThrow(
+        /belongs to another access token/,
+      );
+    });
+
+    it('consumes the offer when the deferred credential is issued', async () => {
+      const { service, txId } = await seedDeferredTxn();
+      const txn = await store.get<any>(`oid4vc:deferred:${txId}`);
+      credentials.issue.mockResolvedValue({ credential: { id: 'vc-deferred' } });
+
+      await service.deferred('Bearer tok', { transaction_id: txId });
+
+      expect(await store.get(`oid4vc:offer:${txn.offerId}`)).toBeNull();
+    });
 
     it('throws BadRequestException when transaction_id is missing', async () => {
       const { service } = await seedDeferredTxn();
