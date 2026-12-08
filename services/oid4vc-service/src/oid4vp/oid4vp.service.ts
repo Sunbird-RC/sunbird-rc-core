@@ -13,6 +13,7 @@ import { SESSION_STORE, SessionStore } from '../session/session-store.interface'
 import { IdentityClient } from '../clients/identity.client';
 import { CredentialsClient } from '../clients/credentials.client';
 import { TokenService } from '../oid4vci/token.service';
+import { SD_JWT } from '../oid4vci/format.util';
 import { DcqlService } from './dcql.service';
 import { PexService } from './pex.service';
 import { resolveJsonPath } from './jsonpath.util';

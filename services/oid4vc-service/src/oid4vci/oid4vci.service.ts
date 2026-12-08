@@ -16,8 +16,10 @@ import { PopService } from './pop.service';
 import { loadConfig } from '../config/configuration';
 import { digestMultibase } from '../utils/multibase.util';
 import { normalizeVct, slugifyVct, isAbsoluteHttpUri, vctSlug } from './vct.util';
+import { SD_JWT, normalizeFormat, wireFormat, internalConfigId, wireConfigId } from './format.util';
 import { ClaimSourceFactory } from '../claims/claim-source.factory';
 import {
+  AmbiguousSubjectError,
   ClaimSourceNotConfiguredError,
   ClaimSourceUnavailableError,
   SubjectNotFoundError,
@@ -26,8 +28,21 @@ import {
 
 const PREAUTH_GRANT = 'urn:ietf:params:oauth:grant-type:pre-authorized_code';
 
+/** Wrong transaction-code guesses allowed per offer before it is dead. */
+const TX_CODE_MAX_ATTEMPTS = 3;
+
+/** Index entry for a pre-authorized code. Removed (getdel) while a guess is checked. */
+interface CodeEntry {
+  offerId: string;
+  /** Guesses left. When absent, the full allowance applies. */
+  attemptsLeft?: number;
+  /** Epoch ms. Lets a written-back entry keep its original lifetime. */
+  expiresAt?: number;
+}
 
 interface OfferSession {
+  /** Epoch ms when the offer lapses. Lets a consumed offer be restored with its remaining lifetime. */
+  expiresAt?: number;
   credentialConfigurationId: string;
   format: string;
   schemaId: string;
@@ -105,7 +120,7 @@ export class Oid4vciService {
    * much and would look like the schema service being down.
    */
   private async ownConfigs() {
-    const configs = await this.schema.getOid4vciConfigs();
+    const configs = await this.schemaConfigs();
     if (!this.config.advertiseOwnCredentialsOnly || !this.config.issuerDid) return configs;
     const own = configs.filter((cfg) => cfg.author === this.config.issuerDid);
     if (own.length === 0) {
@@ -116,6 +131,21 @@ export class Oid4vciService {
       );
     }
     return own;
+  }
+
+  /**
+   * Published schema configs, with the SD-JWT format name normalised.
+   *
+   * A schema may list `vc+sd-jwt` or `dc+sd-jwt`. Normalising once here means every
+   * comparison below tests against the one internal spelling; the legacy name is
+   * produced only on the wire (see format.util.ts).
+   */
+  private async schemaConfigs(): Promise<Oid4vciSchemaConfig[]> {
+    const configs = await this.schema.getOid4vciConfigs();
+    return configs.map((c) => ({
+      ...c,
+      formats: [...new Set((c.formats ?? []).map((f) => normalizeFormat(f)))],
+    }));
   }
 
   // --- Metadata ------------------------------------------------------------
@@ -134,14 +164,17 @@ export class Oid4vciService {
         // whenever they shared a name+format pair. `schemaId` is assigned
         // per-record by credential-schema and is always unique, so it's the
         // only safe basis for the actual OID4VCI `credential_configuration_id`.
-        const id = cfg.formats.length > 1 ? `${cfg.schemaId}_${format}` : cfg.schemaId;
+        const id = wireConfigId(
+          cfg.formats.length > 1 ? `${cfg.schemaId}_${format}` : cfg.schemaId,
+          this.config.draft13CompatMode,
+        );
         // mso_mdoc has no credentialSubject/type concept — OID4VCI's own
         // profile for it uses `doctype` and per-namespace `claims` display
         // instead of `credential_definition.type`, mirroring how `vct` is
         // the vc+sd-jwt-only field just above.
         const isMdoc = format === 'mso_mdoc';
         supported[id] = {
-          format,
+          format: wireFormat(format, this.config.draft13CompatMode),
           // An OAuth scope, so it MUST NOT contain spaces — space is the scope
           // delimiter. Publishing the raw schema name ("Farmer Land Holding")
           // made Keycloak reject the wallet's authorization request outright with
@@ -159,7 +192,7 @@ export class Oid4vciService {
           // the embedded space. normalizeVct() turns any non-URI schema name
           // into `<publicUrl>/vct/<slug>`, which vct.controller.ts then
           // actually serves as SD-JWT VC Type Metadata.
-          ...(format === 'vc+sd-jwt' ? { vct: normalizeVct(cfg.vct, this.config.publicUrl) } : {}),
+          ...(format === SD_JWT ? { vct: normalizeVct(cfg.vct, this.config.publicUrl) } : {}),
           // Same locale requirement as the vct document — see withDisplayLocale.
           display: this.withDisplayLocale(cfg.display),
           // `credential_definition` is the W3C-format parameter (ldp_vc /
@@ -175,7 +208,7 @@ export class Oid4vciService {
                 doctype: cfg.mdoc?.docType,
                 claims: { [cfg.mdoc?.namespace]: {} },
               }
-            : format === 'vc+sd-jwt'
+            : format === SD_JWT
               ? {}
               : {
                   credential_definition: {
@@ -242,10 +275,10 @@ export class Oid4vciService {
   // authoritative for display purposes, matching issuerMetadata()'s own
   // per-name (not per-schemaId) `vct` derivation.
   async getVctTypeMetadata(slug: string) {
-    const configs = await this.schema.getOid4vciConfigs();
+    const configs = await this.schemaConfigs();
     const cfg = configs.find(
       (c) =>
-        c.formats.includes('vc+sd-jwt') &&
+        c.formats.includes(SD_JWT) &&
         !isAbsoluteHttpUri(c.vct) &&
         slugifyVct(c.vct) === slug,
     );
@@ -353,14 +386,16 @@ export class Oid4vciService {
     // default so existing deployments keep working, which is why the warning
     // below exists rather than a silent default.
     await this.assertStaff(authHeader);
-    const configs = await this.schema.getOid4vciConfigs();
+    const configs = await this.schemaConfigs();
+    // Either SD-JWT spelling is accepted from the caller (see format.util.ts).
+    const requestedFormat = normalizeFormat(body.format);
     // Prefer an exact match on the stable, always-unique schemaId — this is
     // what issuerMetadata() now actually publishes as credential_configuration_id
     // (see comment there), and the only lookup that's unambiguous regardless
     // of how many schemas happen to share a display name. Schema names are
     // kept as a convenience-only fallback for callers still passing the
     // human-readable label (e.g. hand-typed test curls).
-    const rawId = body.credential_configuration_id;
+    const rawId = internalConfigId(String(body.credential_configuration_id ?? ''));
     // Resolve in the order a spec-compliant wallet would: the exact config id
     // published in issuer metadata. That id is the bare schemaId for
     // single-format schemas, or `schemaId_<format>` for multi-format ones —
@@ -369,7 +404,7 @@ export class Oid4vciService {
     // rather than 404ing (found live: posting the metadata key
     // `did:schema:..._jwt_vc_json` with no `format` failed the old
     // schemaId/schemaId_${format} match and was rejected).
-    let derivedFormat: string | undefined = body.format;
+    let derivedFormat: string | undefined = requestedFormat;
     let cfg = configs.find((c) => c.schemaId === rawId);
     if (cfg) {
       derivedFormat = derivedFormat || cfg.formats[0];
@@ -400,7 +435,7 @@ export class Oid4vciService {
       // schemas both support the requested format — pass schemaId to avoid
       // that entirely.
       cfg =
-        (body.format && candidates.find((c) => c.formats.includes(body.format))) ||
+        (requestedFormat && candidates.find((c) => c.formats.includes(requestedFormat))) ||
         candidates[0];
       // Same suffix-derivation as above, for the name-based fallback.
       if (cfg && !derivedFormat) {
@@ -422,18 +457,6 @@ export class Oid4vciService {
         `Schema '${cfg.schemaId}' is missing oid4vciConfig.mdoc (docType/namespace) required for mso_mdoc`,
       );
     }
-    // No real out-of-band PIN storage/comparison exists yet — token() only
-    // ever checked that SOME tx_code was submitted, not that it matched
-    // anything the issuer actually distributed. An issuer enabling this
-    // reasonably believes they've added a second factor; in practice anyone
-    // holding the pre-authorized code could redeem it with any 6 digits. A
-    // silently no-op security control is worse than an unimplemented one, so
-    // refuse to create the offer rather than accept a flag that does nothing.
-    if (body.tx_code_required) {
-      throw new BadRequestException(
-        'tx_code_required is not yet implemented (no PIN storage/verification exists) — omit it',
-      );
-    }
     // Must match the key issuerMetadata() publishes under
     // credential_configurations_supported so wallets can correlate the offer.
     const configId = cfg.formats.length > 1 ? `${cfg.schemaId}_${format}` : cfg.schemaId;
@@ -445,6 +468,14 @@ export class Oid4vciService {
         'server_error: authorization_code offers require an OIDC provider (OIDC_ISSUER or KEYCLOAK_PUBLIC_URL)',
       );
     }
+    // A transaction code stands in for authentication on the pre-authorized
+    // grant. With authorization_code the holder signs in, so a request for one is
+    // rejected as invalid.
+    if (useAuthCode && body.tx_code_required) {
+      throw new BadRequestException(
+        'invalid_request: tx_code_required applies only to the pre-authorized_code grant',
+      );
+    }
     const expirationDate = this.parseExpirationDate(body.expiration_date);
     const preAuthCode = this.randomToken();
     // A transaction code exists to substitute for authentication. With
@@ -452,13 +483,15 @@ export class Oid4vciService {
     // redundant friction — and the wallet would have nowhere to get it.
     const txCodeRequired = !useAuthCode && !!body.tx_code_required;
     const txCode = txCodeRequired ? this.randomPin() : undefined;
+    const expiresAt = Date.now() + this.config.ttl.offer * 1000;
     const session: OfferSession = {
+      expiresAt,
       credentialConfigurationId: configId,
       format,
       schemaId: cfg.schemaId,
       schemaVersion: cfg.version,
       schemaName: cfg.name,
-      vct: format === 'vc+sd-jwt' ? normalizeVct(cfg.vct, this.config.publicUrl) : undefined,
+      vct: format === SD_JWT ? normalizeVct(cfg.vct, this.config.publicUrl) : undefined,
       // Sign as the schema's own author DID when it has one — falls back to
       // the single server-wide ISSUER_DID for schemas authored before this
       // field existed, or left blank. Every schema already requires an
@@ -481,8 +514,13 @@ export class Oid4vciService {
       disclosable: cfg.disclosable,
     };
     await this.store.set(`oid4vc:offer:${id}`, session, this.config.ttl.offer);
-    // Index by pre-auth code for the token endpoint.
-    await this.store.set(`oid4vc:code:${preAuthCode}`, { offerId: id }, this.config.ttl.offer);
+    // Index by pre-auth code for the token endpoint. Not for authorization_code
+    // offers: the offer carries no pre-authorized code, so an index entry would
+    // only be unused surface.
+    if (!useAuthCode) {
+      const entry: CodeEntry = { offerId: id, attemptsLeft: TX_CODE_MAX_ATTEMPTS, expiresAt };
+      await this.store.set(`oid4vc:code:${preAuthCode}`, entry, this.config.ttl.offer);
+    }
 
     const offerObject = this.buildOfferObject(
       configId,
@@ -506,8 +544,19 @@ export class Oid4vciService {
     };
   }
 
+  /**
+   * Reads a stored offer with its SD-JWT format in the internal spelling. An offer
+   * kept by a shared store (Redis) can outlive a deploy, and one written before the
+   * format was normalised holds the legacy name, which every `=== SD_JWT` test
+   * below would otherwise miss.
+   */
+  private async loadOffer(offerId: string): Promise<OfferSession | null> {
+    const session = await this.store.get<OfferSession>(`oid4vc:offer:${offerId}`);
+    return session ? { ...session, format: normalizeFormat(session.format) } : null;
+  }
+
   async getOffer(id: string) {
-    const session = await this.store.get<OfferSession>(`oid4vc:offer:${id}`);
+    const session = await this.loadOffer(id);
     if (!session) throw new NotFoundException('Offer not found or expired');
     return this.buildOfferObject(
       session.credentialConfigurationId,
@@ -526,6 +575,8 @@ export class Oid4vciService {
     offerId?: string,
   ) {
     const authorizationServers = this.tokens.authorizationServers();
+    // The id a wallet sees: legacy SD-JWT suffix in draft-13 mode (format.util.ts).
+    configId = wireConfigId(configId, this.config.draft13CompatMode);
 
     // --- authorization_code: the holder signs in, no PIN ---------------------
     // The wallet sees this grant, runs authorization_code + PKCE against the
@@ -598,21 +649,40 @@ export class Oid4vciService {
     const code = body['pre-authorized_code'];
     if (!code) throw new BadRequestException('invalid_request: missing pre-authorized_code');
 
-    // Atomic single-use consume of the code index.
-    const codeEntry = await this.store.getdel<{ offerId: string }>(`oid4vc:code:${code}`);
+    // Atomic single-use consume of the code index. The entry stays removed while
+    // a transaction code is checked, so two parallel guesses cannot both run: the
+    // second finds nothing and fails. A failed guess writes the entry back below.
+    const codeKey = `oid4vc:code:${code}`;
+    const codeEntry = await this.store.getdel<CodeEntry>(codeKey);
     if (!codeEntry) throw new BadRequestException('invalid_grant: bad or used code');
-    const session = await this.store.get<OfferSession>(`oid4vc:offer:${codeEntry.offerId}`);
+    const session = await this.loadOffer(codeEntry.offerId);
     if (!session) throw new BadRequestException('invalid_grant: offer expired');
 
-    // tx_code / user_pin check. createOffer() now refuses to create a
-    // tx_code_required offer at all (no real PIN storage/verification
-    // exists), so this only fires for an offer created before that fix and
-    // still within its TTL — fail closed rather than accept any non-empty
-    // value, since there's nothing genuine to compare it against.
     if (session.txCodeRequired) {
-      throw new BadRequestException(
-        'invalid_request: tx_code_required offers are no longer supported (no PIN verification exists)',
-      );
+      // OID4VCI 1.0 names the parameter `tx_code`; draft-13 called it `user_pin`.
+      const supplied = body.tx_code ?? body.user_pin;
+      const attemptsLeft = codeEntry.attemptsLeft ?? TX_CODE_MAX_ATTEMPTS;
+      const writeBack = async (left: number) => {
+        // Keep the original lifetime: a guess must not extend the offer.
+        const expiresAt = codeEntry.expiresAt ?? session.expiresAt ?? Date.now() + this.config.ttl.offer * 1000;
+        const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
+        if (ttl > 0) await this.store.set(codeKey, { ...codeEntry, attemptsLeft: left, expiresAt }, ttl);
+      };
+
+      // Nothing was guessed, so no attempt is spent.
+      if (supplied === undefined || supplied === null || supplied === '') {
+        await writeBack(attemptsLeft);
+        throw new BadRequestException('invalid_request: missing tx_code');
+      }
+      if (!session.txCode || !this.constantTimeEquals(String(supplied), session.txCode)) {
+        if (attemptsLeft > 1) {
+          await writeBack(attemptsLeft - 1);
+        } else {
+          // Last attempt spent: the offer is dead, not merely unredeemable by code.
+          await this.store.del(`oid4vc:offer:${codeEntry.offerId}`);
+        }
+        throw new BadRequestException('invalid_grant: wrong tx_code');
+      }
     }
 
     const accessToken = await this.tokens.mintAccessToken({
@@ -675,7 +745,7 @@ export class Oid4vciService {
       session = await this.buildSelfServiceSession(token, body);
     } else {
       offerId = token.payload.sub;
-      const existing = await this.store.get<OfferSession>(`oid4vc:offer:${offerId}`);
+      const existing = await this.loadOffer(offerId);
       if (!existing) throw new BadRequestException('Offer session expired');
       session = existing;
     }
@@ -706,6 +776,9 @@ export class Oid4vciService {
         `oid4vc:deferred:${txId}`,
         {
           offerId,
+          // The token that opened this transaction. Only it may collect the
+          // credential: the transaction id alone is not a bearer secret.
+          tokenSub: token.payload.sub,
           holderDid: popResult.holderDid,
           holderJwk: popResult.holderJwk,
           holderKid: popResult.holderKid,
@@ -715,14 +788,30 @@ export class Oid4vciService {
       return { transaction_id: txId, c_nonce: await this.issueNonce() };
     }
 
-    const credential = await this.issueForSession(
-      session,
-      popResult.holderDid,
-      popResult.holderJwk,
-      popResult.holderKid,
-    );
+    // A pre-authorized offer yields one credential. Self-service sessions are
+    // built per request from the holder's own record and have no stored offer.
+    const credential =
+      token.source === 'keycloak'
+        ? await this.issueForSession(
+            session,
+            popResult.holderDid,
+            popResult.holderJwk,
+            popResult.holderKid,
+          )
+        : await this.issueOnce(
+            offerId,
+            session,
+            popResult.holderDid,
+            popResult.holderJwk,
+            popResult.holderKid,
+          );
     // `credentials[]` is the OID4VCI 1.0 shape; `credential` is kept for draft wallets.
-    return { credential, credentials: [{ credential }], c_nonce: await this.issueNonce(), format: session.format };
+    return {
+      credential,
+      credentials: [{ credential }],
+      c_nonce: await this.issueNonce(),
+      format: wireFormat(session.format, this.config.draft13CompatMode),
+    };
   }
 
   /**
@@ -766,7 +855,26 @@ export class Oid4vciService {
       );
     }
 
-    const requestedId = body?.credential_configuration_id || body?.credential_identifier;
+    // The subject claim is only as trustworthy as the provider's verification of
+    // it: an email the holder typed at sign-up proves nothing about who owns the
+    // record keyed on that email. When configured, the provider must say it
+    // verified the attribute (for example `email_verified`).
+    const verifiedClaim = this.config.keycloak.verifiedClaim;
+    if (verifiedClaim) {
+      const verified = token.payload?.[verifiedClaim];
+      if (verified !== true && verified !== 'true') {
+        throw new BadRequestException(
+          `credential_request_denied: the '${verifiedClaim}' claim is not verified for this account`,
+        );
+      }
+    }
+
+    const rawRequestedId = body?.credential_configuration_id || body?.credential_identifier;
+    // A wallet quotes the id it saw published, which carries the legacy SD-JWT
+    // suffix in draft-13 mode; match against the internal spelling.
+    const requestedId: string | undefined = rawRequestedId
+      ? internalConfigId(String(rawRequestedId))
+      : undefined;
     // ownConfigs(), not getOid4vciConfigs(): the SAME narrowing the metadata
     // applies, applied to the endpoint that actually mints.
     //
@@ -788,7 +896,7 @@ export class Oid4vciService {
     // to 'vc+sd-jwt') made every filter below reject a deployment that publishes
     // only ldp_vc or mso_mdoc, reporting "could not determine the credential
     // type" even with exactly one type published.
-    const requestedFormat: string | undefined = body?.format;
+    const requestedFormat: string | undefined = normalizeFormat(body?.format);
 
     let cfg = configs.find((c) => c.schemaId === requestedId);
     // A multi-format credential is published as `<schemaId>_<format>`, so the id
@@ -814,14 +922,14 @@ export class Oid4vciService {
     if (!cfg && body?.vct) {
       cfg = configs.find(
         (c) =>
-          c.formats.includes('vc+sd-jwt') &&
+          c.formats.includes(SD_JWT) &&
           normalizeVct(c.vct, this.config.publicUrl) === body.vct,
       );
       // `vct` exists only in SD-JWT VC, so identifying by it settles the format.
       // Required, not cosmetic: Credo sends `vct` and no format, and a credential
       // published as both ldp_vc and vc+sd-jwt would otherwise fall through to
       // its first listed format and answer a vct request with an LDP credential.
-      if (cfg) derivedFormat = 'vc+sd-jwt';
+      if (cfg) derivedFormat = SD_JWT;
     }
     // W3C formats name the credential by its type list in credential_definition
     // (draft 13, sent by Inji-SDK wallets with no configuration id). Issued
@@ -859,7 +967,7 @@ export class Oid4vciService {
       // narrowing above actually removed something, so the extra lookup costs
       // nothing in the ordinary case.
       if (identifiedSomething && this.config.advertiseOwnCredentialsOnly && this.config.issuerDid) {
-        const all = await this.schema.getOid4vciConfigs();
+        const all = await this.schemaConfigs();
         // By id OR by vct: a wallet on the authorization_code path sends neither a
         // configuration id nor a credential identifier — Credo sends `vct` — so
         // reporting the useful message only for an id would leave the commonest
@@ -872,7 +980,7 @@ export class Oid4vciService {
               (c.schemaId === requestedId ||
                 c.formats.some((f) => `${c.schemaId}_${f}` === requestedId))) ||
             (body?.vct &&
-              c.formats.includes('vc+sd-jwt') &&
+              c.formats.includes(SD_JWT) &&
               // By type SLUG, not by the whole normalised vct. Every instance
               // normalises a RELATIVE schema vct against its OWN publicUrl, so
               // this instance renders another issuer's type as
@@ -920,6 +1028,23 @@ export class Oid4vciService {
       throw new BadRequestException(`invalid_credential_request: format '${format}' not supported`);
     }
 
+    // The scope published for this credential in issuer metadata must be on the
+    // token, so a login that was only authorised for one credential cannot be
+    // used to request another. Opt-in: wallets that authorise with
+    // `authorization_details` instead of `scope` carry none.
+    if (this.config.keycloak.enforceCredentialScope) {
+      // `scope` is a space-separated string; `scp` is an array (Okta, Auth0) or a
+      // space-separated string (Entra ID). Either may carry the grant.
+      const granted = [token.payload?.scope, token.payload?.scp].flatMap((claim) =>
+        Array.isArray(claim) ? claim : String(claim ?? '').split(' '),
+      );
+      if (!granted.includes(slugifyVct(cfg.name))) {
+        throw new ForbiddenException(
+          `insufficient_scope: the access token does not carry the '${slugifyVct(cfg.name)}' scope`,
+        );
+      }
+    }
+
     // Where this credential type's claims come from — the Sunbird registry, or an
     // endpoint the issuing authority hosts against its own database. Resolved per
     // type, so authorities with different systems of record coexist here.
@@ -943,7 +1068,7 @@ export class Oid4vciService {
       schemaId: cfg.schemaId,
       schemaVersion: cfg.version,
       schemaName: cfg.name,
-      vct: format === 'vc+sd-jwt' ? normalizeVct(cfg.vct, this.config.publicUrl) : undefined,
+      vct: format === SD_JWT ? normalizeVct(cfg.vct, this.config.publicUrl) : undefined,
       issuerDid: cfg.author || this.tokens.getIssuerDid(),
       claims,
       // A derived answer that will change (a minor's "not over 18") limits the
@@ -1005,6 +1130,15 @@ export class Oid4vciService {
             `${this.config.keycloak.subjectClaim} '${subjectId}'. Contact the issuing authority.`,
         );
       }
+      if (err instanceof AmbiguousSubjectError) {
+        // More than one record carries this key, so there is no way to know which
+        // one is the holder's. Refusing is the only safe answer: picking one
+        // could issue another person's data.
+        throw new BadRequestException(
+          `credential_request_denied: more than one record matches ` +
+            `${this.config.keycloak.subjectClaim} '${subjectId}'. Contact the issuing authority.`,
+        );
+      }
       if (err instanceof ClaimSourceUnavailableError) {
         // Named, because "try again" is the right advice here and is not the right
         // advice for any of the other refusals on this path.
@@ -1019,21 +1153,36 @@ export class Oid4vciService {
   }
 
   async deferred(authHeader: string | undefined, body: Record<string, any>) {
-    await this.tokens.validateAccessToken(authHeader);
+    const token = await this.tokens.validateAccessToken(authHeader);
     const txId = body?.transaction_id;
     if (!txId) throw new BadRequestException('Missing transaction_id');
     const txn = await this.store.get<any>(`oid4vc:deferred:${txId}`);
     if (!txn) throw new NotFoundException('Unknown transaction_id');
-    const session = await this.store.get<OfferSession>(`oid4vc:offer:${txn.offerId}`);
+    // Only the token that opened the transaction may poll it. A transaction
+    // stored without a tokenSub matches no token, so it fails closed.
+    if (!txn.tokenSub || txn.tokenSub !== token.payload?.sub) {
+      throw new ForbiddenException('invalid_token: this transaction belongs to another access token');
+    }
+    const session = await this.loadOffer(txn.offerId);
     if (!session) throw new BadRequestException('Offer session expired');
 
     if (session.deferredClaimId && !(await this.isClaimReady(session.deferredClaimId))) {
       // Still pending — spec: 202 with interval hint (handled in controller).
       return { pending: true, interval: 60 };
     }
-    const credential = await this.issueForSession(session, txn.holderDid, txn.holderJwk, txn.holderKid);
+    const credential = await this.issueOnce(
+      txn.offerId,
+      session,
+      txn.holderDid,
+      txn.holderJwk,
+      txn.holderKid,
+    );
     await this.store.del(`oid4vc:deferred:${txId}`);
-    return { credential, credentials: [{ credential }], format: session.format };
+    return {
+      credential,
+      credentials: [{ credential }],
+      format: wireFormat(session.format, this.config.draft13CompatMode),
+    };
   }
 
   async notification(authHeader: string | undefined, body: Record<string, any>) {
@@ -1044,6 +1193,36 @@ export class Oid4vciService {
   }
 
   // --- Internal ------------------------------------------------------------
+
+  /**
+   * Issues the credential and consumes the offer, so one offer yields one
+   * credential.
+   *
+   * The offer is removed (getdel) BEFORE signing so two concurrent requests
+   * cannot both issue: the loser finds no session. If signing then fails, the
+   * session is written back with its remaining lifetime, so a transient
+   * credentials-service error does not burn the offer and the wallet can retry.
+   */
+  private async issueOnce(
+    offerId: string,
+    session: OfferSession,
+    holderDid?: string,
+    holderJwk?: any,
+    holderKid?: string,
+  ) {
+    const key = `oid4vc:offer:${offerId}`;
+    if (!(await this.store.getdel(key))) {
+      throw new BadRequestException('Offer session expired');
+    }
+    try {
+      return await this.issueForSession(session, holderDid, holderJwk, holderKid);
+    } catch (err) {
+      const expiresAt = session.expiresAt ?? Date.now() + this.config.ttl.offer * 1000;
+      const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
+      if (ttl > 0) await this.store.set(key, session, ttl);
+      throw err;
+    }
+  }
 
   private async issueForSession(
     session: OfferSession,
@@ -1078,9 +1257,13 @@ export class Oid4vciService {
       // default (http://localhost:3400) resolves to identity-service's own
       // loopback there, not back to this service, which previously made every
       // ldp_vc issuance fail with an ECONNREFUSED-driven signing error.
+      //
+      // Only ldp_vc is signed by that JSON-LD signer, and only its credential is
+      // an object that can be rewritten to publicUrl afterwards. Every other
+      // format is signed as a JWT, so the URL is final: it must be publicUrl.
       '@context': [
         'https://www.w3.org/2018/credentials/v1',
-        `${this.config.internalUrl}/contexts/${encodeURIComponent(typeName)}`,
+        `${session.format === 'ldp_vc' ? this.config.internalUrl : this.config.publicUrl}/contexts/${encodeURIComponent(typeName)}`,
       ],
       type: ['VerifiableCredential', typeName],
       issuer: session.issuerDid,
@@ -1102,10 +1285,11 @@ export class Oid4vciService {
       credentialSchemaId: session.schemaId,
       credentialSchemaVersion: session.schemaVersion,
       tags: session.tags,
-      format: session.format,
+      // The wire spelling: credentials-service echoes it in the JWT `typ` header.
+      format: wireFormat(session.format, this.config.draft13CompatMode),
       holderJwk,
       holderKid,
-      ...(session.format === 'vc+sd-jwt' ? { vct: session.vct } : {}),
+      ...(session.format === SD_JWT ? { vct: session.vct } : {}),
       // mso_mdoc-only: the generic W3C `credential` object above is still
       // built (and still schema-validated against its flat
       // credentialSubject) for consistency with every other format, but the

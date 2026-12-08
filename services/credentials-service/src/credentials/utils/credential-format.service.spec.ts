@@ -200,6 +200,28 @@ describe('CredentialFormatService — signInFormat dispatch', () => {
     expect(result.enveloped).toBe('sd.jwt');
   });
 
+  it('vc+sd-jwt (draft-13) sends no typ override and uses the vc+sd-jwt media type', async () => {
+    const signSdJwt = jest.fn().mockResolvedValue('sd.jwt');
+    const service = new CredentialFormatService({ signSdJwt } as any);
+
+    const result = await service.signInFormat(cred as any, 'did:rcw:issuer-1', 'vc+sd-jwt');
+
+    expect(signSdJwt.mock.calls[0][3]).toEqual({});
+    expect((result.signed as any).id).toBe('data:application/vc+sd-jwt,sd.jwt');
+  });
+
+  it('dc+sd-jwt signs as SD-JWT VC with typ dc+sd-jwt and the dc+sd-jwt media type', async () => {
+    const signSdJwt = jest.fn().mockResolvedValue('sd.jwt');
+    const service = new CredentialFormatService({ signSdJwt } as any);
+
+    const result = await service.signInFormat(cred as any, 'did:rcw:issuer-1', 'dc+sd-jwt');
+
+    expect(signSdJwt).toHaveBeenCalledTimes(1);
+    expect(signSdJwt.mock.calls[0][3]).toEqual({ typ: 'dc+sd-jwt' });
+    expect(result.enveloped).toBe('sd.jwt');
+    expect((result.signed as any).id).toBe('data:application/dc+sd-jwt,sd.jwt');
+  });
+
   it('routes mso_mdoc to signMdoc', async () => {
     const signMdoc = jest.fn().mockResolvedValue('mdoc_data');
     const service = new CredentialFormatService({ signMdoc } as any);
