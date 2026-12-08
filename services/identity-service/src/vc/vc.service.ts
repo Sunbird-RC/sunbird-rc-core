@@ -93,20 +93,9 @@ export default class VcService {
     if (!didDoc.verificationMethod?.length) {
       throw new BadRequestException(`DID '${signerDID}' has no signing key (no verification method)`);
     }
-    const active = (await this.registry.findActive(signerDID, 'Ed25519'))
-      ?? (await this.registry.findActive(signerDID, 'P-256'))
-      ?? (await this.registry.findActive(signerDID, 'RSA'));
-    if (!active) {
-      throw new BadRequestException(
-        `DID '${signerDID}' has no active signing key. ` +
-        'If this DID predates this release, its keys must be migrated to the key provider first.',
-      );
-    }
-    await this.signing.assertCanSign(active.id, 'ldp_vc', ctx);
-    const verificationMethod = (didDoc.verificationMethod || []).find((vm: any) => vm.id === active.id);
-    if (!verificationMethod) {
-      throw new InternalServerErrorException(`Active key '${active.id}' has no usable verification method on the DID document`);
-    }
+    // The first verification method signs, as in v2.1 (JWT keys are added after it).
+    const verificationMethod = didDoc.verificationMethod[0];
+    const active = await this.signing.assertCanSign(verificationMethod.id, 'ldp_vc', ctx);
     if (!this.map.DataIntegrityProof) await this.init();
 
     // The suite canonicalises the document; only the bytes to sign are sent to the key provider.

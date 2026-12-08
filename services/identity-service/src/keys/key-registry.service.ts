@@ -16,8 +16,8 @@ export class KeyRegistryService {
   static buildKeyRef(authority?: string | null): string {
     const scope = (authority || 'default')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
+      .replace(/[^a-z0-9]/g, '-')
+      .split('-').filter(Boolean).join('-')
       .slice(0, 40) || 'default';
     return `rc-${scope}-${uuid().replace(/-/g, '')}`;
   }

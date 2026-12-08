@@ -1,5 +1,6 @@
 import { ClientSecretCredential, ManagedIdentityCredential, TokenCredential } from '@azure/identity';
 import { KeyClient } from '@azure/keyvault-keys';
+import { Logger } from '@nestjs/common';
 import * as path from 'path';
 import { KEY_ALGORITHMS, KeyAlgorithm, KeyProvider } from './key-provider';
 import { AzureKeyVaultProvider } from './providers/azure-keyvault.provider';
@@ -27,7 +28,10 @@ export function requiredAlgorithms(env: NodeJS.ProcessEnv = process.env): KeyAlg
 // The KV mount, from VAULT_ROOT_PATH as in v2.1: a mount name ('kv') or a URL ending in one ('http://vault:8200/v1/kv').
 // Unset, v2.1's Vault client used 'secret'.
 export function kvMount(env: NodeJS.ProcessEnv): string {
-  return (env.VAULT_ROOT_PATH || '').trim().replace(/^https?:\/\/[^/]+\/v1\//, '').replace(/^\/+|\/+$/g, '') || 'secret';
+  let value = (env.VAULT_ROOT_PATH || '').trim();
+  const api = value.indexOf('/v1/');
+  if (/^https?:\/\//.test(value) && api >= 0) value = value.slice(api + '/v1/'.length);
+  return value.split('/').filter(Boolean).join('/') || 'secret';
 }
 
 export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): Promise<KeyProvider> {
@@ -48,14 +52,18 @@ export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): P
         hsm: settings.hsm,
       });
     }
-    case 'vault-kv':
+    case 'vault-kv': {
+      // As v2.1: missing Vault settings do not stop the service; Vault calls fail and /health reports it.
+      const missing = ['VAULT_BASE_URL', 'VAULT_TOKEN'].filter((v) => !env[v]?.trim());
+      if (missing.length) Logger.error(`${missing.join(' and ')} not set; signing fails until set`, 'KeysModule');
       return new VaultKvProvider(new VaultKvStore({
-        baseUrl: required(env, 'VAULT_BASE_URL'),
-        token: required(env, 'VAULT_TOKEN'),
+        baseUrl: env.VAULT_BASE_URL?.trim() || '',
+        token: env.VAULT_TOKEN?.trim() || '',
         mount: kvMount(env),
         proxy: env.VAULT_PROXY === 'true',
         timeoutMs: Number(env.VAULT_TIMEOUT) || 5000,
       }));
+    }
     case 'custom':
       return loadCustomProvider(required(env, 'KEY_PROVIDER_MODULE'), env);
     default:

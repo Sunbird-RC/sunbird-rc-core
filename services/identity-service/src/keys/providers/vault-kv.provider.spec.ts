@@ -55,9 +55,14 @@ describe('VaultKvStore', () => {
   // Nothing listens on this address: a request would fail, so null means no request was made.
   const store = new VaultKvStore({ baseUrl: 'http://127.0.0.1:1', token: 't' });
 
-  it.each(['../other', 'did:rcw:a/b', 'did:rcw:a?x', '..'])('never sends a request for the unsafe name %s', async (name) => {
+  it.each(['../other', 'did:rcw:a/../b', 'did:rcw:a//b', '/did:rcw:a', 'did:rcw:a/', 'did:rcw:a?x', 'a\\b', '..'])('never sends a request for the unsafe name %s', async (name) => {
     expect(await store.read(name)).toBeNull();
     await expect(store.write(name, {})).rejects.toThrow('Invalid Vault KV secret name');
+  });
+
+  it('reads DIDs with a / in their id at the nested path v2.1 used', async () => {
+    // The request is made (and fails, as nothing listens), unlike for an unsafe name.
+    await expect(store.read('did:rcw:org/unit-1')).rejects.toThrow('Vault KV read failed');
   });
 });
 
@@ -113,7 +118,7 @@ describe('KEY_PROVIDER=vault-kv end to end (registry, JSON-LD, JWT)', () => {
     prisma = await createPrismaServiceOrMock();
     store = new MemoryKvStore();
     t = createTestSigning(prisma, new VaultKvProvider(store));
-    didService = new DidService(prisma, t.signing, t.registry);
+    didService = new DidService(prisma, t.signing);
     vc = new VcService(prisma, didService, t.signing, t.registry);
     await vc.init();
     jwt = new JwtSignerService(prisma, didService, t.signing, t.registry);
@@ -192,6 +197,21 @@ describe('KEY_PROVIDER=vault-kv end to end (registry, JSON-LD, JWT)', () => {
       compactProof: false,
     } as any);
     expect(await vc.verify(did, signed)).toBe(true);
+  });
+
+  it('keeps RsaSignature2018 for an RSA issuer that also has a JWT key', async () => {
+    const { did } = await v21RsaDid();
+    await jwt.signJwt(did, { sub: 'x' }); // adds the P-256 #jwt-key-1
+    const signed: any = await vc.sign(did, payload);
+    expect(signed.proof).toMatchObject({ type: 'RsaSignature2018', verificationMethod: `${did}#key-0` });
+    expect(await vc.verify(did, signed)).toBe(true);
+  });
+
+  it('refuses an existing DID id before creating a key, so the DID keeps its key', async () => {
+    const { did } = await v21RsaDid(); // not yet in the key registry
+    await expect(didService.generateDID({ id: did, alsoKnownAs: [], services: [] } as any)).rejects.toThrow('Error writing DID to database');
+    expect(await t.registry.findById(`${did}#key-0`)).toMatchObject({ keyRef: `${did}#key-0`, algorithm: 'RSA' });
+    expect((await vc.sign(did, payload) as any).proof.type).toBe('RsaSignature2018');
   });
 
   it('creates new RsaVerificationKey2018 DIDs, as v2.1 did', async () => {

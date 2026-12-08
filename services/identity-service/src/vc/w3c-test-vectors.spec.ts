@@ -46,7 +46,7 @@ describe('W3C Data Integrity test vectors', () => {
     for (const doc of [eddsaDoc, ecdsaDoc]) {
       await prisma.identity.create({ data: { id: doc.id, didDoc: JSON.stringify(doc) } });
     }
-    service = new VcService(prisma, new DidService(prisma, t.signing, t.registry), t.signing, t.registry);
+    service = new VcService(prisma, new DidService(prisma, t.signing), t.signing, t.registry);
     await service.init();
   });
 

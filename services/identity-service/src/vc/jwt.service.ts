@@ -114,7 +114,7 @@ export class JwtSignerService {
       });
     } catch (err) {
       Logger.error(`Error updating DID document with ES256 key: ${err}`);
-      await this.signing.discardKey(kid).catch(() => undefined);
+      await this.signing.discardKey(kid).catch((e) => Logger.error(`Could not remove key record ${kid}: ${e}`));
       throw new InternalServerErrorException('Error updating DID document');
     }
     return { kid };

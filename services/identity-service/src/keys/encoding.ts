@@ -17,11 +17,11 @@ export function base58Encode(bytes: Uint8Array): string {
     for (let j = 0; j < digits.length; j++) {
       carry += digits[j] << 8;
       digits[j] = carry % 58;
-      carry = (carry / 58) | 0;
+      carry = Math.trunc(carry / 58);
     }
     while (carry > 0) {
       digits.push(carry % 58);
-      carry = (carry / 58) | 0;
+      carry = Math.trunc(carry / 58);
     }
   }
   return '1'.repeat(zeros) + digits.reverse().map((d) => ALPHABET[d]).join('');

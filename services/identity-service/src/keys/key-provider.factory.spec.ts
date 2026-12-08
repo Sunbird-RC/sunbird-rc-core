@@ -18,6 +18,9 @@ describe('key provider factory', () => {
     const p = await createKeyProvider({ VAULT_BASE_URL: 'http://vault:8200/v1', VAULT_TOKEN: 't' } as any);
     expect(p.name).toBe('vault-kv');
   });
+  it('starts vault-kv without Vault settings, as v2.1 (signing fails until they are set)', async () => {
+    expect((await createKeyProvider({} as any)).name).toBe('vault-kv');
+  });
   it('reads the KV mount from VAULT_ROOT_PATH (name or URL), else secret, as v2.1', () => {
     expect(kvMount({} as any)).toBe('secret');
     expect(kvMount({ VAULT_ROOT_PATH: 'kv' } as any)).toBe('kv');

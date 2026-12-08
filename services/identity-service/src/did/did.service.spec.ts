@@ -31,7 +31,7 @@ describe('DidService', () => {
     doc = JSON.parse(JSON.stringify(defaultDoc));
     prisma = await createPrismaServiceOrMock();
     t = createTestSigning(prisma);
-    service = new DidService(prisma, t.signing, t.registry);
+    service = new DidService(prisma, t.signing);
     service.signingAlgorithm = 'Ed25519Signature2020';
   });
 

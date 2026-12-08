@@ -76,7 +76,7 @@ All optional; the defaults keep v2.1 behaviour.
 | Setting | Default | Effect |
 |---|---|---|
 | `SIGNING_ALGORITHM` | `Ed25519Signature2020` | Key type of new DIDs; JSON-LD proofs follow the key. `eddsa-rdfc-2022` gives new DIDs a `Multikey` and W3C Data Integrity proofs |
-| `ENFORCE_KEY_AUTHORITY` | `false` | `true`: a key created by a caller whose token carries an authority signs only for callers with the same authority |
+| `ENFORCE_KEY_AUTHORITY` | `false` | `true`: a key created by a caller whose token carries an authority signs only for callers with the same authority. Keys created without one, including every key from v2.1, sign for any caller |
 | `AUTHORITY_CLAIM` | `authority` | Token claim read as the caller's authority |
 | `REQUIRED_KEY_ALGORITHMS` | `Ed25519,P-256` | Key types the provider must support at startup |
 

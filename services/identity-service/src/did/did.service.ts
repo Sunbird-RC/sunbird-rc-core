@@ -3,32 +3,21 @@ import { importOnce } from '../utils/esm-import';
 import { PrismaService } from '../utils/prisma.service';
 import { v4 as uuid } from 'uuid';
 import { SigningService } from '../keys/signing.service';
-import { KeyRegistryService } from '../keys/key-registry.service';
 import { SignContext } from '../keys/sign-context';
 import { algorithmForVmType, buildVerificationMethod, defaultVmType, isSupportedVmType } from '../keys/verification-method';
 import { Identity } from '@prisma/client';
-import { RSAKeyPair } from 'crypto-ld';
 import { GenerateDidDTO } from './dtos/GenerateDidRequest.dto';
 
 const { DIDDocument } = require('did-resolver');
 type DIDDocument = typeof DIDDocument;
-type KeysType = {
-  [key: string]: {
-    name: string;
-    key: any;
-  };
-};
 @Injectable()
 export class DidService {
-  keys: KeysType = {
-  }
   webDidPrefix: string;
   signingAlgorithm: string;
   didResolver: any;
   constructor(
     private prisma: PrismaService,
     private signing: SigningService,
-    private registry: KeyRegistryService,
   ) {
     let baseUrl: string = process.env.WEB_DID_BASE_URL;
     this.webDidPrefix = this.getDidPrefixForBaseUrl(baseUrl);
@@ -44,27 +33,6 @@ export class DidService {
   }
 
   private async load() {
-    const {Ed25519VerificationKey2020} = await importOnce('@digitalbazaar/ed25519-verification-key-2020');
-    const {Ed25519VerificationKey2018} = await importOnce('@digitalbazaar/ed25519-verification-key-2018');
-    this.keys['Ed25519Signature2020'] = {
-      name: 'Ed25519VerificationKey2020',
-      key: Ed25519VerificationKey2020
-    };
-    this.keys['Ed25519Signature2018'] = {
-      name: 'Ed25519VerificationKey2018',
-      key: Ed25519VerificationKey2018
-    };
-    this.keys['RsaSignature2018'] = {
-      name: 'RsaVerificationKey2018',
-      key: RSAKeyPair
-    };
-    // EC P-256/JsonWebKey2020 — generated directly via Node crypto in
-    // generateDID() below (no digitalbazaar LD-key library covers plain
-    // EC/JWK keys), so `key` is left null here as a lookup sentinel only.
-    this.keys['JsonWebSignature2020'] = {
-      name: 'JsonWebKey2020',
-      key: null
-    };
     const { Resolver } = await importOnce('did-resolver');
     const { getResolver } = await importOnce('web-did-resolver');
     const webResolver = getResolver();
@@ -100,31 +68,17 @@ export class DidService {
     return `${this.webDidPrefix}${id}`;
   }
 
-  async getVerificationKey(signingAlgorithm?: string): Promise<any> {
-    if(!this.keys[signingAlgorithm]) {
-      await this.init();
-    }
-    if(!this.keys[signingAlgorithm]) {
-      throw new NotFoundException("Signature algorithm not found")
-    }
-    return this.keys[signingAlgorithm];
-  }
-
-  async getVerificationKeyByName(name?: string) {
-    let verificationKey = Object.values(this.keys).find((d: {name: string, key: any}) => d.name === name);
-    if(!verificationKey) {
-      await this.init();
-      verificationKey = Object.values(this.keys).find((d: {name: string, key: any}) => d.name === name);
-    }
-    if(name && !verificationKey) throw new NotFoundException("Verification Key '" + name + "' not found");
-    return verificationKey;
-  }
-
   async generateDID(doc: GenerateDidDTO, ctx: SignContext = {}): Promise<DIDDocument> {
     const didUri: string = this.generateDidUri(doc?.method, doc?.id, doc?.webDidBaseUrl);
     const withKey = String(doc?.withKey) !== 'false';
     let keyId: string | undefined;
     let verificationMethod: any;
+
+    // An existing id is refused before any key is created, so its key can never be replaced (v2.1's error).
+    if (await this.prisma.identity.findUnique({ where: { id: didUri } })) {
+      Logger.error(`Error writing DID to database: ${didUri} already exists`);
+      throw new InternalServerErrorException('Error writing DID to database');
+    }
 
     if (withKey) {
       const vmType: string = doc?.keyPairType || defaultVmType(this.signingAlgorithm);
@@ -150,7 +104,9 @@ export class DidService {
       await this.prisma.identity.create({ data: { id: didUri, didDoc: JSON.stringify(document) } });
     } catch (err) {
       Logger.error(`Error writing DID to database ${err}`);
-      if (keyId) await this.signing.discardKey(keyId).catch(() => undefined);
+      if (keyId) {
+        await this.signing.discardKey(keyId).catch((e) => Logger.error(`Could not remove key record ${keyId}: ${e}`));
+      }
       throw new InternalServerErrorException('Error writing DID to database');
     }
     return document;

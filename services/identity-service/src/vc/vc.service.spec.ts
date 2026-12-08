@@ -28,7 +28,7 @@ describe('VcService', () => {
   beforeAll(async () => {
     prisma = await createPrismaServiceOrMock();
     t = createTestSigning(prisma);
-    didService = new DidService(prisma, t.signing, t.registry);
+    didService = new DidService(prisma, t.signing);
     didService.signingAlgorithm = 'Ed25519Signature2020';
 
     didDoc = await didService.generateDID({ alsoKnownAs: [], services: [], method: 'test' });
