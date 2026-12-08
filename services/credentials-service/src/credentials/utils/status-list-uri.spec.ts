@@ -125,7 +125,6 @@ describe('statusListTokenUri', () => {
   it('builds the token URL from CREDENTIAL_SERVICE_PUBLIC_URL when set', () => {
     process.env.CREDENTIAL_SERVICE_PUBLIC_URL =
       'https://credentials.example.com';
-    // The internal Docker address must not leak into the claim's uri.
     process.env.CREDENTIAL_SERVICE_BASE_URL = 'http://credential:3000';
 
     expect(statusListTokenUri(listId)).toBe(

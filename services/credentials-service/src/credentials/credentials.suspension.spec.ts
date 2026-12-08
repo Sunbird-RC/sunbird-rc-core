@@ -2,8 +2,6 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { VCStatus } from '@prisma/client';
 import { CredentialsService } from './credentials.service';
 
-// C2: suspend / reinstate / revoke and how verification reports them.
-// Every dependency is mocked; no database or other service is needed.
 const services: CredentialsService[] = [];
 afterAll(async () => {
   await Promise.all(services.map((s) => s.init()));
@@ -11,7 +9,6 @@ afterAll(async () => {
 
 const WHO = { reasonCode: 'OTHER', note: 'under investigation' };
 
-// the rows the migration seeds into StatusReasons
 const seed = (action: string, codes: string[]) => codes.map((code, i) => ({ action, code, label: code, description: null, active: true, sortOrder: (i + 1) * 10 }));
 const SEEDED = [
   ...seed('REVOKE', ['ISSUED_IN_ERROR', 'FRAUD', 'CREDENTIAL_LOST_OR_STOLEN', 'HOLDER_REQUEST', 'NO_LONGER_ELIGIBLE', 'OTHER']),
@@ -58,7 +55,7 @@ describe('CredentialsService.suspendCredential', () => {
     const res = await service.suspendCredential('c1', WHO);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(tx.verifiableCredentials.updateMany).toHaveBeenCalledWith({
-      where: { id: 'c1', status: 'ISSUED' }, // only if it is still ISSUED
+      where: { id: 'c1', status: 'ISSUED' },
       data: { status: 'SUSPENDED', suspensionListSynced: false, updated_at: expect.any(Date) },
     });
     expect(tx.credentialStatusEvents.create).toHaveBeenCalledWith({
@@ -266,7 +263,6 @@ describe('CredentialsService.getStatusHistory', () => {
   it('lists the events oldest first', async () => {
     const { service, prisma } = buildState();
     prisma.credentialStatusEvents.findMany.mockResolvedValue([{ action: 'SUSPEND', seq: 7 }]);
-    // seq is only for ordering and is not part of the response
     await expect(service.getStatusHistory('c1')).resolves.toEqual([{ action: 'SUSPEND' }]);
     expect(prisma.credentialStatusEvents.findMany).toHaveBeenCalledWith({
       where: { credentialId: 'c1' },
@@ -281,7 +277,6 @@ describe('CredentialsService.getStatusHistory', () => {
   });
 });
 
-// ---- verification ----
 const entry = (purpose: string, list: string, index: number) => ({
   id: `https://me/status-list/${list}#${index}`,
   type: 'BitstringStatusListEntry',
@@ -301,7 +296,6 @@ const buildVerify = (bits: Record<string, any>) => {
     verifySdJwt: jest.fn(),
   };
   const statusList = {
-    // the answer depends on which list is asked about
     checkBit: jest.fn(async (list: string) => bits[list] ?? { result: 'OK' }),
     localListId: jest.fn((ref: string) => ref.replace('https://me/status-list/', '')),
   };
@@ -407,7 +401,7 @@ describe('verification with a revocation entry and a suspension entry', () => {
         claims: { iss: 'did:rcw:issuer', status: { status_list: { idx: 1, uri: URI } }, credentialStatus: BOTH },
       });
       const res: any = await service.verifyCredential(SDJWT);
-      expect(statusList.checkBit).toHaveBeenCalledTimes(2); // not three: the W3C revocation entry is not checked twice
+      expect(statusList.checkBit).toHaveBeenCalledTimes(2);
       expect(statusList.checkBit.mock.calls.map((c: any[]) => c[2])).toEqual(['revocation', 'suspension']);
       expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'OK', suspended: 'NOK' });
     });

@@ -678,9 +678,6 @@ export class Oid4vpService {
     return { presented, holderDid };
   }
 
-  // Gate on the credentials-service status result: FAILED means revoked or suspended, and
-  // anything not OK that the verification policy does not accept is rejected.
-  // Returns what to report in checks.revocation (never a silent 'OK').
   private statusOf(verifyRes: any): 'OK' | 'NOT_CHECKED' {
     const c = verifyRes?.checks?.[0] ?? {};
     if (c.status === 'FAILED' || c.revoked === 'NOK') throw new Error('embedded VC revoked or suspended');

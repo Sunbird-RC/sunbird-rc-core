@@ -4,8 +4,6 @@ import { CredentialsService } from './credentials.service';
 import { StatusListService } from './utils/status-list.service';
 import { RevocationList } from '../revocation-list/revocation-list.helper';
 
-// Unit tests for the tri-state status result. Everything the service talks to
-// is mocked, so no identity/schema service or database is needed.
 const ENTRY = {
   id: 'list-1#7',
   type: 'RevocationList2020Status',
@@ -79,7 +77,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     const { service } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
     const res: any = await service.verifyCredential(JWT);
     expect(res.checks[0].status).toBe('NOT_CHECKED');
-    expect(res.checks[0].revoked).toBeUndefined(); // old key stays omitted, never "OK"
+    expect(res.checks[0].revoked).toBeUndefined();
     expect(res.checks[0].statusDetails).toEqual([
       { purpose: 'revocation', result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' },
     ]);
@@ -287,9 +285,6 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
   });
 });
 
-// Real Ed25519 signatures over JSON-LD, with network context fetching disabled:
-// proves the bundled contexts are enough and that a credential carrying a
-// credentialStatus actually verifies (the library refuses it without checkStatus).
 describe('CredentialsService — JSON-LD (ldp_vc) credential with credentialStatus', () => {
   const ISSUER = 'did:example:issuer';
   const V1 = 'https://www.w3.org/2018/credentials/v1';
@@ -316,7 +311,6 @@ describe('CredentialsService — JSON-LD (ldp_vc) credential with credentialStat
       assertionMethod: [`${ISSUER}#k1`],
     };
     (b.identity as any).resolveDID = jest.fn().mockResolvedValue(didDoc);
-    // no network: any context that is not bundled fails loudly
     jest.spyOn(jsonld.documentLoaders, 'node').mockReturnValue(async (url: string) => {
       throw new Error(`network fetch attempted for ${url}`);
     });
@@ -352,7 +346,7 @@ describe('CredentialsService — JSON-LD (ldp_vc) credential with credentialStat
 
     statusList.checkBit.mockResolvedValue({ result: 'FAILED', reason: 'REVOKED' });
     const revoked: any = await service.verifyCredential(vc);
-    expect(revoked.checks[0]).toMatchObject({ proof: 'OK', status: 'FAILED', revoked: 'NOK' }); // signature still fine
+    expect(revoked.checks[0]).toMatchObject({ proof: 'OK', status: 'FAILED', revoked: 'NOK' });
     expect(revoked.verified).toBe(false);
   });
 
@@ -370,7 +364,6 @@ describe('CredentialsService — JSON-LD (ldp_vc) credential with credentialStat
   });
 });
 
-// ---- SD-JWT VC: the IETF Token Status List reference ----
 describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status List)', () => {
   const URI = 'https://me.example/credentials/status-list/did:rcw:list-5/token';
   const sdJwt = (claims: any) => ({ verified: true, claims: { iss: 'did:rcw:issuer', ...claims } });
@@ -431,7 +424,7 @@ describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status
   it("the list is verified against the credential's own issuer (iss)", async () => {
     const { service, identity, statusList } = build();
     identity.verifySdJwt.mockResolvedValue(sdJwt({ status: { status_list: { idx: 11, uri: URI } } }));
-    jest.spyOn(service, 'verifyCredential'); // keep the real one for the outer call
+    jest.spyOn(service, 'verifyCredential');
     const verifyList = jest.spyOn(service, 'verifyStatusListCredential').mockResolvedValue(null);
     await service.verifyCredential(SDJWT);
     const closure = statusList.checkBit.mock.calls[0][3];
@@ -440,7 +433,6 @@ describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status
   });
 });
 
-// ---- dates: not yet valid (with clock skew) and expiry ----
 describe('CredentialsService — validity dates', () => {
   const inSeconds = (n: number) => Math.floor(Date.now() / 1000) + n;
   afterEach(() => delete process.env.VERIFY_CLOCK_SKEW_SECONDS);
@@ -510,14 +502,11 @@ describe('CredentialsService — validity dates', () => {
   });
 });
 
-// ---- the status list credential is verified before its bits are trusted ----
 describe('CredentialsService.verifyStatusListCredential', () => {
   afterEach(() => {
     delete process.env.STATUS_TRUSTED_ISSUERS;
     delete process.env.VERIFY_CLOCK_SKEW_SECONDS;
   });
-  // A fixed start date in the past: the verified-list cache is keyed by the exact
-  // content, so a date taken from the clock would make two calls differ.
   const list = (over: any = {}) => ({
     id: 'https://me/status-list/l1',
     issuer: 'did:rcw:issuer',
@@ -546,7 +535,7 @@ describe('CredentialsService.verifyStatusListCredential', () => {
   it('rejects a list published by a different issuer', async () => {
     const { service, verify } = make();
     expect(await service.verifyStatusListCredential(list({ issuer: 'did:rcw:mallory' }), 'did:rcw:issuer')).toBe('STATUS_VERIFICATION_ERROR');
-    expect(verify).not.toHaveBeenCalled(); // no need to even check the signature
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it('accepts a different issuer only when it is on the trusted list (STATUS_TRUSTED_ISSUERS)', async () => {
@@ -593,7 +582,7 @@ describe('CredentialsService.verifyStatusListCredential', () => {
     await service.verifyStatusListCredential(list(), 'did:rcw:issuer');
     expect(verify).toHaveBeenCalledTimes(1);
     await service.verifyStatusListCredential(list({ credentialSubject: { encodedList: 'uChanged' } }), 'did:rcw:issuer');
-    expect(verify).toHaveBeenCalledTimes(2); // a revocation changes the list, so it is checked again
+    expect(verify).toHaveBeenCalledTimes(2);
   });
 
   it('a failure is not remembered: the next call tries again', async () => {
@@ -604,10 +593,6 @@ describe('CredentialsService.verifyStatusListCredential', () => {
   });
 });
 
-// ---- a real, signed Bitstring status list credential ----
-// Real Ed25519 signatures with network context fetching disabled. Proves the
-// list we publish (VC 2.0, multibase list, ttl) can be signed offline and that
-// the verifier's own check of the list accepts it and catches tampering.
 describe('CredentialsService — a real signed Bitstring status list credential', () => {
   const ISSUER = 'did:example:issuer';
   let service: CredentialsService;

@@ -238,7 +238,6 @@ describe('CredentialsController', () => {
     });
   });
 
-  // A reply double with the few methods the controller uses; records headers and status.
   const makeRes = () => {
     const res: any = { headers: {}, statusCode: 200, body: undefined };
     res.header = jest.fn((k: string, v: string) => ((res.headers[k] = v), res));

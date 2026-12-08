@@ -25,7 +25,6 @@ import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { VerifyCredentialDTO } from './dto/verify-credential.dto';
 import { StatusChangeDTO } from './dto/status-change.dto';
 
-// If-None-Match may carry several tags and weak (W/) prefixes.
 const etagMatches = (etag: string, header?: string | string[]) =>
   !!header &&
   String(header)
@@ -174,9 +173,6 @@ export class CredentialsController {
     );
   }
 
-  // Status lists are public: no login, cacheable (Cache-Control from the list's
-  // ttl, ETag so verifiers can revalidate with If-None-Match), and nothing here
-  // records who fetches them. Do not add per-request logging to these two routes.
   @Get('status-list/:id')
   @ApiResponse({
     description:

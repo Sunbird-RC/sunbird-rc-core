@@ -4,8 +4,6 @@ import { StatusListService } from './status-list.service';
 import { RevocationListImpl } from '../../revocation-list/revocation-list.impl';
 import { CredentialsService } from '../credentials.service';
 
-// C2 against a real Postgres with all migrations applied. Skipped unless
-// STATUS_DB_TEST_URL is set (see status-list.db.spec.ts for how).
 const url = process.env.STATUS_DB_TEST_URL;
 const maybe = url ? describe : describe.skip;
 jest.setTimeout(120000);
@@ -22,7 +20,6 @@ maybe('suspension and reinstatement against a real database', () => {
     signJwt: async (_did: any, payload: any) => `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`,
   };
 
-  // a credential that holds a revocation position and a suspension position
   const issue = async (over: any = {}) => {
     const rev = await lists.allocateIndex(issuer);
     const sus = await lists.allocateIndex(issuer, 'suspension');
@@ -50,7 +47,6 @@ maybe('suspension and reinstatement against a real database', () => {
   const who = { reasonCode: 'OTHER', note: 'test' };
 
   beforeAll(async () => {
-    // The token's address needs a base URL (a missing one fails fast).
     process.env.CREDENTIAL_SERVICE_BASE_URL = process.env.CREDENTIAL_SERVICE_BASE_URL || 'http://localhost:3000';
     prisma = new PrismaClient({ datasources: { db: { url } } });
     lists = new StatusListService(prisma, new RevocationListImpl(), identity);
@@ -134,7 +130,7 @@ maybe('suspension and reinstatement against a real database', () => {
     expect((await prisma.verifiableCredentials.findUnique({ where: { id: row.id } })).status).toBe('REVOKED');
     await expect(creds.reinstateCredential(row.id, who)).rejects.toThrow(/Revocation is permanent/);
     await expect(creds.suspendCredential(row.id, who)).rejects.toThrow(ConflictException);
-    expect(await revBit(row)).toBe('FAILED'); // still revoked
+    expect(await revBit(row)).toBe('FAILED');
     expect((await history(row.id)).map((e) => e.action)).toEqual(['SUSPEND', 'REVOKE']);
   });
 
@@ -162,7 +158,7 @@ maybe('suspension and reinstatement against a real database', () => {
     const row = await issue();
     await Promise.allSettled([creds.suspendCredential(row.id, who), creds.revokeCredential(row.id, who)]);
     const final = await prisma.verifiableCredentials.findUnique({ where: { id: row.id } });
-    expect(final.status).toBe('REVOKED'); // revocation always ends up winning
+    expect(final.status).toBe('REVOKED');
     expect(await revBit(row)).toBe('FAILED');
     await expect(creds.reinstateCredential(row.id, who)).rejects.toThrow(ConflictException);
   });
@@ -170,10 +166,9 @@ maybe('suspension and reinstatement against a real database', () => {
   it('many suspensions and reinstatements on one list at once leave every bit equal to its credential state', async () => {
     const rows = [];
     for (let i = 0; i < 12; i++) rows.push(await issue());
-    // first half suspended, then every even one reinstated, all concurrently within each step
     await Promise.allSettled(rows.slice(0, 8).map((r) => creds.suspendCredential(r.id, who)));
     await Promise.allSettled(rows.filter((_, i) => i < 8 && i % 2 === 0).map((r) => creds.reinstateCredential(r.id, who)));
-    await lists.applyPendingSuspensions(); // the worker's pass finishes whatever a CAS conflict left pending
+    await lists.applyPendingSuspensions();
     for (const [i, r] of rows.entries()) {
       const expected = i < 8 && i % 2 === 1 ? 'FAILED' : 'OK';
       expect(await susBit(r)).toBe(expected);
@@ -187,20 +182,19 @@ maybe('suspension and reinstatement against a real database', () => {
   it('a list write that fails leaves the change pending, and the worker pass completes it', async () => {
     const row = await issue();
     const spy = jest.spyOn(lists, 'applyPendingSuspensions').mockRejectedValueOnce(new Error('identity down'));
-    await creds.suspendCredential(row.id, who); // the immediate attempt fails; the state change still stands
+    await creds.suspendCredential(row.id, who);
     spy.mockRestore();
     const pending = await prisma.verifiableCredentials.findUnique({ where: { id: row.id } });
     expect(pending.status).toBe('SUSPENDED');
     expect(pending.suspensionListSynced).toBe(false);
-    expect(await susBit(row)).toBe('OK'); // the list has not caught up yet
-    // a verifier by id already sees it as suspended: the stored state can only add a failure
+    expect(await susBit(row)).toBe('OK');
     await lists.applyPendingSuspensions();
     expect(await susBit(row)).toBe('FAILED');
   });
 
   it('reconcile repairs a suspension list in both directions, and never touches a revocation bit', async () => {
-    const wrongOn = await issue(); // ISSUED, but the bit gets switched on by hand
-    const wrongOff = await issue(); // SUSPENDED, but the bit is off
+    const wrongOn = await issue();
+    const wrongOff = await issue();
     await prisma.verifiableCredentials.update({ where: { id: wrongOff.id }, data: { status: 'SUSPENDED' } });
     await lists.setSuspendedBatch(wrongOn.suspensionListCredential, [{ index: wrongOn.suspensionListIndex, value: true }], issuer);
     const revoked = await issue();
@@ -261,7 +255,6 @@ maybe('suspension and reinstatement against a real database', () => {
   it('changes made in the same millisecond come back in the order they happened, without the seq column', async () => {
     const row = await issue();
     const at = new Date();
-    // ids sort the opposite way to insertion, so only seq can give the right order
     for (const [id, action, from, to] of [
       ['zzz', 'SUSPEND', 'ISSUED', 'SUSPENDED'],
       ['mmm', 'REINSTATE', 'SUSPENDED', 'ISSUED'],

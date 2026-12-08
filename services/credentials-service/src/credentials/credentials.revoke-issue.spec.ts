@@ -1,8 +1,6 @@
 import { BadRequestException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { CredentialsService } from './credentials.service';
 
-// Revoke and issue behaviour around the status list, with every dependency mocked.
-// The constructor kicks off async library imports; wait for them before Jest tears down.
 const services: CredentialsService[] = [];
 afterAll(async () => {
   await Promise.all(services.map((s) => s.init()));
@@ -22,7 +20,6 @@ const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) =>
       create: jest.fn(),
     },
     credentialStatusEvents: { create: jest.fn().mockResolvedValue({}) },
-    // the array form takes statements that were already started
     $transaction: jest.fn((ops: any[]) => Promise.all(ops)),
   };
   const statusList = {
@@ -175,17 +172,15 @@ describe('CredentialsService.issueCredential', () => {
 
     it('JSON-LD VC 1.1 with a status entry is issued as VC 2.0: 2.0 context, validFrom / validUntil', async () => {
       const { signedInput, b } = await run(v11());
-      expect(signedInput['@context']).toEqual([V2, 'https://example.org/contexts/edu/v1']); // other contexts kept, in place
+      expect(signedInput['@context']).toEqual([V2, 'https://example.org/contexts/edu/v1']);
       expect(signedInput.validFrom).toBe('2026-01-01T00:00:00Z');
       expect(signedInput.validUntil).toBe('2030-01-01T00:00:00Z');
       expect(signedInput.issuanceDate).toBeUndefined();
       expect(signedInput.expirationDate).toBeUndefined();
-      // a revocation entry and a suspension entry (the mock returns the same entry for both)
       expect(signedInput.credentialStatus).toEqual([
         { type: 'BitstringStatusListEntry', statusListIndex: '3' },
         { type: 'BitstringStatusListEntry', statusListIndex: '3' },
       ]);
-      // the DB keeps the internal list ids and indexes, which revocation and suspension use, and the start date
       expect(b.prisma.verifiableCredentials.create.mock.calls[0][0].data).toMatchObject({
         statusListCredential: 'list-1',
         statusListIndex: 3,

@@ -154,23 +154,17 @@ describe('CredentialFormatService — jwt_vc_json envelope', () => {
         {}
       );
 
-      // The uri is the HTTPS token endpoint for the list — a Token Status
-      // List verifier cannot parse the list's did:rcw:... id, which
-      // resolves to the W3C RevocationList2020 credential.
       expect(payloadOf().status).toEqual({
         status_list: {
           idx: 5,
           uri: 'https://credentials.example.com/credentials/status-list/did%3Arcw%3Alist-1/token',
         },
       });
-      // Plaintext like credentialStatus: never selectively disclosable.
       expect(signSdJwt.mock.calls[0][2]).not.toContain('status');
       delete process.env.CREDENTIAL_SERVICE_BASE_URL;
     });
 
     it('prefers CREDENTIAL_SERVICE_PUBLIC_URL over the internal base URL for the status_list uri', async () => {
-      // Deployment shape: BASE_URL is the Docker-internal address, which
-      // external verifiers cannot reach — the uri must use the public URL.
       process.env.CREDENTIAL_SERVICE_BASE_URL = 'http://credential:3000';
       process.env.CREDENTIAL_SERVICE_PUBLIC_URL =
         'https://credentials.example.com';
@@ -547,7 +541,7 @@ describe('CredentialFormatService — SD-JWT VC status.status_list (IETF Token S
     ];
     await sign(credential({ credentialStatus: entries }));
     expect(payloadOf().status.status_list.idx).toBe(9);
-    expect(payloadOf().credentialStatus).toEqual(entries); // both stay in the plaintext W3C claim
+    expect(payloadOf().credentialStatus).toEqual(entries);
   });
 
   it('a subject claim called "status" is refused when a status reference is being added (it would replace it)', async () => {

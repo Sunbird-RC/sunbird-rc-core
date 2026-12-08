@@ -1,8 +1,6 @@
 import { VCStatus } from '@prisma/client';
 import { StatusListService } from './status-list.service';
 
-// C2: the suspension side of the status list service. Revocation behaviour is
-// covered in status-list.service.spec.ts.
 const BITSTRING = 'BitstringStatusList';
 const issuer = 'did:rcw:issuer-1';
 
@@ -129,8 +127,8 @@ describe('StatusListService.setSuspendedBatch: the only place a bit is turned of
     await service.setSuspendedBatch('sus-list', [{ index: 9, value: true }, { index: 4, value: false }], issuer);
     expect([...decoded.bits]).toEqual([9]);
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(updateMany.mock.calls[0][0].where).toEqual({ id: 'sus-list', subject: { path: ['encodedList'], equals: 'old' } }); // compare-and-swap
-    expect(sign.mock.calls[0][0].credentialSubject.statusPurpose).toBe('suspension'); // the re-signed list keeps its purpose
+    expect(updateMany.mock.calls[0][0].where).toEqual({ id: 'sus-list', subject: { path: ['encodedList'], equals: 'old' } });
+    expect(sign.mock.calls[0][0].credentialSubject.statusPurpose).toBe('suspension');
   });
 
   it('already in the wanted state: nothing is re-signed or written', async () => {
@@ -194,7 +192,7 @@ describe('StatusListService.applyPendingSuspensions', () => {
   it('marks a row synced only if its state is still the one that was applied', async () => {
     const updateMany = jest.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     const { service } = make([row('a', VCStatus.SUSPENDED, 3), row('b', VCStatus.SUSPENDED, 4)], updateMany);
-    expect(await service.applyPendingSuspensions()).toBe(1); // b changed meanwhile: it stays pending
+    expect(await service.applyPendingSuspensions()).toBe(1);
     expect(updateMany).toHaveBeenCalledWith({ where: { id: 'a', status: 'SUSPENDED' }, data: { suspensionListSynced: true } });
     expect(updateMany).toHaveBeenCalledWith({ where: { id: 'b', status: 'SUSPENDED' }, data: { suspensionListSynced: true } });
   });
@@ -298,6 +296,6 @@ describe('StatusListService.reconcile: suspension lists (reversible, so the data
     expect(await service.reconcile()).toEqual({ lists: 1, reapplied: 0, unexplainedBits: 0 });
     expect(update).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
-    expect(revApply).not.toHaveBeenCalled(); // the revocation path is not involved
+    expect(revApply).not.toHaveBeenCalled();
   });
 });

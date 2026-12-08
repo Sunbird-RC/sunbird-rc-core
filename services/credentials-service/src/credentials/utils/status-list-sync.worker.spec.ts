@@ -59,11 +59,11 @@ describe('StatusListSyncWorker', () => {
     });
     const worker = new StatusListSyncWorker(statusList as any);
     const first = worker.reconcileOnce();
-    await worker.reconcileOnce(); // skipped: one is already running
+    await worker.reconcileOnce();
     expect(statusList.reconcile).toHaveBeenCalledTimes(1);
     release();
     await first;
-    await expect(worker.reconcileOnce()).resolves.toBeUndefined(); // the failure does not escape
+    await expect(worker.reconcileOnce()).resolves.toBeUndefined();
     await worker.reconcileOnce();
     expect(statusList.reconcile).toHaveBeenCalledTimes(3);
   });
@@ -97,11 +97,11 @@ describe('StatusListSyncWorker', () => {
     const statusList = makeStatusList();
     const worker = new StatusListSyncWorker(statusList as any);
     worker.onModuleInit();
-    expect(statusList.applyPendingRevocations).toHaveBeenCalledTimes(1); // at start
+    expect(statusList.applyPendingRevocations).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(3000);
     expect(statusList.applyPendingRevocations).toHaveBeenCalledTimes(4);
     expect(statusList.reconcile).not.toHaveBeenCalled();
-    await jest.advanceTimersByTimeAsync(58000); // 61 s in: the first pass
+    await jest.advanceTimersByTimeAsync(58000);
     expect(statusList.reconcile).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(3600000);
     expect(statusList.reconcile.mock.calls.length).toBeGreaterThanOrEqual(2);

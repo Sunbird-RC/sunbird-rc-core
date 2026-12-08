@@ -34,7 +34,6 @@ export class CredentialFormatService {
       docType?: string;
       namespaces?: Record<string, Record<string, any>>;
       vct?: string;
-      // the status list position allocated to this credential, if any
       statusList?: { listId: string; index: number };
     } = {}
   ): Promise<SignResult> {
@@ -111,17 +110,9 @@ export class CredentialFormatService {
     // Flatten subject claims to top level for SD-JWT selective disclosure.
     const disclosable =
       opts.disclosable ?? Object.keys(subject).filter((k) => k !== 'id');
-    // The allocation made by the issuer is passed in explicitly (our status entry
-    // holds a public URL, not the list id the token address needs). Without it,
-    // fall back to reading the list and index from the credentialStatus entry.
     const statusListClaim = opts.statusList
       ? { status_list: { idx: opts.statusList.index, uri: statusListTokenUri(opts.statusList.listId) } }
       : this.sdJwtStatusListClaim((credInReq as any).credentialStatus);
-    // A subject claim with the same name as a claim the issuer sets (iss, jti,
-    // vct, cnf, the status references, ...) would overwrite it, because subject
-    // claims are spread into the payload. That would let data supplied for the
-    // subject replace the issuer's own claims, including where to check
-    // revocation. Refuse instead of silently overwriting either side.
     const issuerClaimNames = [
       'iss', 'iat', 'vct', 'jti', '_sd', '_sd_alg',
       ...(subject.id ? ['sub'] : []),
@@ -145,14 +136,10 @@ export class CredentialFormatService {
       jti: credInReq.id,
       ...subject,
       // Revocation status must stay plaintext (never disclosable) so a verifier
-      // holding only the SD-JWT can check it. Placed after ...subject so an
       // arbitrary subject claim cannot clobber it.
       ...(credInReq.credentialStatus
         ? { credentialStatus: credInReq.credentialStatus }
         : {}),
-      // SD-JWT VC verifiers resolve revocation through the IETF Token Status
-      // List claim (draft-ietf-oauth-status-list), not the W3C entry above —
-      // mirror the same allocation as `status.status_list`, also plaintext.
       ...(statusListClaim ? { status: statusListClaim } : {}),
       // Key binding must be expressed the same way the wallet requested it.
       // A DID-bound request (proof header carried a `kid`) has to be echoed as
@@ -194,18 +181,6 @@ export class CredentialFormatService {
     return { signed: this.envelope(credInReq.id, `data:application/mdoc,${mdoc}`), enveloped: mdoc };
   }
 
-  // W3C VC Data Model 2.0 EnvelopedVerifiableCredential wrapper — lets the
-  // stored `signed` field stay a JSON object for all formats.
-  // IETF Token Status List reference for the SD-JWT payload
-  // (draft-ietf-oauth-status-list). The status allocation embedded as the
-  // W3C `credentialStatus` entry (RevocationList2020Status) is mirrored as
-  // `status.status_list` with a numeric `idx`, which is the claim SD-JWT VC
-  // verifiers actually resolve. The `uri` is the HTTPS status-list token
-  // endpoint for the allocated list — not the list credential's own
-  // did:rcw:... id, which resolves to the W3C RevocationList2020
-  // credential and cannot be parsed by Token Status List verifiers.
-  // Returns undefined when the credential carries no usable status entry
-  // (e.g. status list disabled).
   private sdJwtStatusListClaim(
     credentialStatus: any
   ): { status_list: { idx: number; uri: string } } | undefined {
@@ -219,6 +194,8 @@ export class CredentialFormatService {
     return { status_list: { idx, uri: statusListTokenUri(listId) } };
   }
 
+  // W3C VC Data Model 2.0 EnvelopedVerifiableCredential wrapper — lets the
+  // stored `signed` field stay a JSON object for all formats.
   private envelope(id: string, dataUri: string): Record<string, any> {
     return {
       '@context': ['https://www.w3.org/ns/credentials/v2'],

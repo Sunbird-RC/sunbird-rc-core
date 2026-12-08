@@ -78,7 +78,7 @@ describe('RevocationList', () => {
       const legacy = await list.encode();
       const multibase = await list.encodeMultibase();
       expect(multibase).toBe('u' + legacy);
-      expect(multibase.startsWith('uH4sI')).toBe(true); // 'u' + gzip magic
+      expect(multibase.startsWith('uH4sI')).toBe(true);
       for (const encodedList of [legacy, multibase]) {
         const decoded = await RevocationList.decode({ encodedList });
         expect(decoded.isRevoked(7)).toBe(true);
@@ -136,14 +136,12 @@ describe('RevocationList', () => {
       list.setRevoked(7, true);
       list.setRevoked(8, true);
       expect(bytesOf(list.encodeStatusList())).toEqual([0x81, 0x01]);
-      // the W3C encoding of the same bits is the other way round: index 0 is the left-most bit
       const w3c = new RevocationList({ length: 16 });
       w3c.setRevoked(0, true);
       expect(Array.from(w3c['bitstring'].bits)).toEqual([0x80, 0x00]);
     });
 
     it('matches the example in the IETF draft (1 bit per entry, statuses 1,0,0,1,1,1,0,1,1,1,0,0,0,1,0,1)', () => {
-      // the draft's own lst value; deflate output differs between compressors, so compare the decoded bytes
       expect(bytesOf('eNrbuRgAAhcBXQ')).toEqual([0xb9, 0xa3]);
       const list = new RevocationList({ length: 16 });
       [1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1].forEach((v, i) => list.setRevoked(i, v === 1));
@@ -166,7 +164,7 @@ describe('RevocationList', () => {
       const lst = new RevocationList({ length: 64 }).encodeStatusList();
       expect(lst).not.toMatch(/[+/=]/);
       const raw = Buffer.from(lst, 'base64url');
-      expect(raw[0]).toBe(0x78); // zlib header, not the gzip 1f 8b
+      expect(raw[0]).toBe(0x78);
     });
 
     it('does not change the stored list', () => {
@@ -179,10 +177,6 @@ describe('RevocationList', () => {
   });
 });
 
-// The IETF Token Status List encoding (draft-ietf-oauth-status-list) reads
-// bit `idx` from byte `idx >> 3`, bit `idx & 7`, counting from the LEAST
-// significant bit — the opposite order from the RevocationList2020
-// bitstring this class wraps. These tests pin the conversion down.
 const ietfBitAt = (lst: string, idx: number): number => {
   const bytes = inflateSync(Buffer.from(lst, 'base64url'));
   return (bytes[idx >> 3] >> (idx & 7)) & 1;
@@ -232,13 +226,11 @@ describe('RevocationList — encodeStatusList (IETF Token Status List)', () => {
     const list = new RevocationList({ length: 16 });
     list.setRevoked(0, true);
 
-    // W3C RevocationList2020: MSB-first, so bit 0 is 0x80 in byte 0.
     const decoded = (await RevocationList.decode({
       encodedList: await list.encode(),
     })) as any;
     expect(decoded.bitstring.bits[0]).toBe(0x80);
 
-    // IETF: LSB-first, so bit 0 is 0x01 in byte 0.
     const ietfBytes = inflateSync(
       Buffer.from(list.encodeStatusList(), 'base64url')
     );

@@ -15,8 +15,6 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     ...over,
   });
 
-  // The counter update and the claim are only reachable through the transaction
-  // object: the top-level prisma double has neither, so using it would throw.
   const make = (lists: any[], claim: jest.Mock = jest.fn().mockResolvedValue({ count: 1 }), slot = jest.fn().mockResolvedValue({ count: 1 })) => {
     const findUnique = jest.fn();
     lists.forEach((l) => findUnique.mockResolvedValueOnce(l));
@@ -39,7 +37,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     expect(index).toBeLessThan(131072);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(slot).toHaveBeenCalledWith({
-      where: { issuer, purpose: 'revocation', latestRevocationListId: 'list-1', lastCredentialIdx: { lt: 65536 } }, // 50% of 131072
+      where: { issuer, purpose: 'revocation', latestRevocationListId: 'list-1', lastCredentialIdx: { lt: 65536 } },
       data: { lastCredentialIdx: { increment: 1 } },
     });
     expect(claim).toHaveBeenCalledWith({ data: [{ listId: 'list-1', idx: index }], skipDuplicates: true });
@@ -50,7 +48,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     const got: number[] = [];
     for (let i = 0; i < 200; i++) got.push((await service.allocateIndex(issuer)).index);
     expect(got).not.toEqual(got.map((_, i) => i));
-    expect(new Set(got).size).toBeGreaterThan(190); // spread over 131072 positions
+    expect(new Set(got).size).toBeGreaterThan(190);
   });
 
   it('picks again when the random index is already taken', async () => {
@@ -65,7 +63,6 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
   it('if no free index can be claimed the transaction fails (so the counter increase is rolled back)', async () => {
     const { service, prisma } = make([info()], jest.fn().mockResolvedValue({ count: 0 }));
     await expect(service.allocateIndex(issuer)).rejects.toThrow('Could not reserve a status list index');
-    // the error propagates out of the transaction callback, which is what makes the database roll back
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
@@ -73,7 +70,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     const slot = jest.fn().mockResolvedValue({ count: 1 });
     const { service, prisma } = make([info()], jest.fn().mockRejectedValue(new Error('db down')), slot);
     await expect(service.allocateIndex(issuer)).rejects.toThrow('db down');
-    expect(prisma.revocationLists.updateMany).toBeUndefined(); // no top-level counter write exists to leak
+    expect(prisma.revocationLists.updateMany).toBeUndefined();
   });
 
   it('starts a new list when the current one is at its fill limit, then allocates from it', async () => {
@@ -92,7 +89,7 @@ describe('StatusListService — allocateIndex (random, reserved, one transaction
     const result = await service.allocateIndex(issuer);
     expect(rotate).toHaveBeenCalledWith(issuer, 'revocation', 'list-1');
     expect(result.statusListCredential).toBe('new-list');
-    expect(slot).toHaveBeenCalledTimes(1); // only for the new list
+    expect(slot).toHaveBeenCalledTimes(1);
   });
 
   it('creates the first list for an issuer that has none', async () => {
@@ -447,8 +444,6 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
   const issuer = 'did:rcw:issuer-1';
   const listId = 'did:rcw:list-1';
 
-  // IETF reading of a 2-bit status list: entry `idx` is the 2 bits at bit
-  // `idx * 2`, LSB-first, of the DEFLATE-inflated `lst` (0 valid, 1 invalid, 2 suspended).
   const ietfBitAt = (lst: string, idx: number): number => {
     const bytes = inflateSync(Buffer.from(lst, 'base64url'));
     return (bytes[(idx * 2) >> 3] >> ((idx * 2) & 7)) & 3;
@@ -458,8 +453,6 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
 
   const makeService = async () => {
     const rl = new RevocationListImpl();
-    // The list row as persisted when the list was created: bitstring with
-    // nothing revoked yet.
     const fresh = rl.createList({ length: 16 });
     const row: any = {
       id: listId,
@@ -526,7 +519,6 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
   it('serves a token whose bit idx is set only after the credential is revoked', async () => {
     const { service, signJwt } = await makeService();
 
-    // Issue: allocate a (random) index and build the credential's status entry.
     const allocation = await service.allocateIndex(issuer);
     expect(allocation.statusListCredential).toBe(listId);
     const idx = allocation.index;
@@ -538,15 +530,12 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
     );
     expect(status.statusListIndex).toBe(String(idx));
 
-    // Fetch the token before revocation: bit idx is clear.
     const before = await service.getStatusListToken(listId);
     expect(before).not.toBeNull();
     expect(ietfBitAt(payloadOf(before.token).status_list.lst, idx)).toBe(0);
 
-    // Revoke the credential.
     await service.setRevoked(listId, allocation.index, issuer);
 
-    // Fetch again — the list changed, so the token is rebuilt and bit idx is set.
     const after = await service.getStatusListToken(listId);
     const payload = payloadOf(after.token);
     expect(payload.status_list.bits).toBe(2);
@@ -554,7 +543,6 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
     expect(ietfBitAt(payload.status_list.lst, (idx + 1) % 16)).toBe(0);
     expect(ietfBitAt(payload.status_list.lst, (idx + 15) % 16)).toBe(0);
 
-    // Token claims per the maintainer's spec.
     expect(payload.iss).toBe(issuer);
     expect(payload.sub).toBe(
       `https://credentials.example.com/credentials/status-list/${encodeURIComponent(listId)}/token`
@@ -574,8 +562,6 @@ describe('StatusListService — getStatusListToken (issue → revoke → fetch t
       const { service } = await makeService();
       const result = await service.getStatusListToken(listId);
       expect(result).not.toBeNull();
-      // sub must match the status.status_list.uri in issued credentials:
-      // the public URL, not the base URL configured for this suite.
       expect(payloadOf(result.token).sub).toBe(
         `https://public.example.com/credentials/status-list/${encodeURIComponent(listId)}/token`
       );
@@ -744,8 +730,8 @@ describe('StatusListService — published list and IETF token', () => {
     expect(header).toEqual({ typ: 'statuslist+jwt' });
     expect(payload).toMatchObject({
       iss: 'did:rcw:issuer',
-      sub: 'https://issuer.example/credentials/status-list/did%3Arcw%3Alist-1/token', // = the uri in the credential
-      ttl: 120, // seconds
+      sub: 'https://issuer.example/credentials/status-list/did%3Arcw%3Alist-1/token',
+      ttl: 120,
       status_list: { bits: 2, lst: 'LST' },
     });
     expect(payload.iat).toBeGreaterThanOrEqual(before);
@@ -757,10 +743,10 @@ describe('StatusListService — published list and IETF token', () => {
     const { service, signJwt, findUnique } = make();
     await service.getStatusListToken('did:rcw:list-1');
     await service.getStatusListToken('did:rcw:list-1');
-    expect(signJwt).toHaveBeenCalledTimes(1); // verifier traffic does not cost a signature each
+    expect(signJwt).toHaveBeenCalledTimes(1);
     findUnique.mockResolvedValue({ ...row, subject: { encodedList: 'ENC2' } });
     await service.getStatusListToken('did:rcw:list-1');
-    expect(signJwt).toHaveBeenCalledTimes(2); // a revocation shows up at once
+    expect(signJwt).toHaveBeenCalledTimes(2);
   });
 
   it('unknown list or empty list gives null', async () => {
@@ -781,7 +767,6 @@ describe('StatusListService — pending revocations and the stale alert', () => 
   const make = (count: number, oldestUpdated: Date | null) => {
     const prisma = {
       verifiableCredentials: {
-        // the first call counts revocations, the second suspension changes
         count: jest.fn().mockResolvedValueOnce(count).mockResolvedValue(0),
         findFirst: jest.fn().mockResolvedValue(oldestUpdated ? { updated_at: oldestUpdated } : null),
       },
@@ -824,7 +809,6 @@ describe('StatusListService — pending revocations and the stale alert', () => 
 });
 
 describe('StatusListService — full reconciliation, both directions', () => {
-  // list "L": bits 1 and 7 are set; DB says credentials at 1 and 4 are revoked.
   const make = (setBits: number[], revokedInDb: Array<{ id: string; statusListIndex: number }>) => {
     const decoded = { length: 64, isRevoked: (i: number) => setBits.includes(i) };
     const update = jest.fn().mockResolvedValue({});
@@ -856,9 +840,9 @@ describe('StatusListService — full reconciliation, both directions', () => {
   it('bit on but no revoked credential: reported, and nothing is ever cleared', async () => {
     const { service, update, error } = make([1, 7], [{ id: 'c1', statusListIndex: 1 }]);
     const result = await service.reconcile();
-    expect(result.unexplainedBits).toBe(1); // bit 7
+    expect(result.unexplainedBits).toBe(1);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('STATUS_RECONCILE_ALERT list L: 1 bit(s) set with no matching credential'));
-    expect(update).not.toHaveBeenCalled(); // no write at all, so no clearing
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('a list that agrees with the database changes nothing and raises nothing', async () => {
@@ -904,7 +888,7 @@ describe('StatusListService — the list is signed without a proof key, and serv
     const signed = await (service as any).signList(skeleton, 'did:i');
     expect(signed['@context']).toEqual(['https://www.w3.org/ns/credentials/v2', SUITE]);
     expect(signed.proof).toEqual(real);
-    expect(skeleton['@context']).toEqual(['https://www.w3.org/ns/credentials/v2']); // skeleton untouched
+    expect(skeleton['@context']).toEqual(['https://www.w3.org/ns/credentials/v2']);
   });
 
   it('a list stored without the suite context is served in the form that was signed', async () => {
