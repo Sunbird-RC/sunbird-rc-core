@@ -44,7 +44,8 @@ export class CredentialFormatService {
       case 'jwt_vc_json':
         return this.signJwtVc(credInReq, issuer);
       case 'vc+sd-jwt':
-        return this.signSdJwtVc(credInReq, issuer, opts);
+      case 'dc+sd-jwt':
+        return this.signSdJwtVc(credInReq, issuer, opts, format);
       case 'mso_mdoc':
         return this.signMdoc(credInReq, issuer, opts);
       default:
@@ -103,7 +104,8 @@ export class CredentialFormatService {
       holderKid?: string;
       vct?: string;
       statusList?: { listId: string; index: number };
-    }
+    },
+    format: 'vc+sd-jwt' | 'dc+sd-jwt' = 'vc+sd-jwt'
   ): Promise<SignResult> {
     const subject = (credInReq.credentialSubject || {}) as Record<string, any>;
     // Flatten subject claims to top level for SD-JWT selective disclosure.
@@ -165,8 +167,11 @@ export class CredentialFormatService {
           : {}),
     };
     delete payload.id; // subject.id already mapped to sub
-    const sdJwt = await this.identityUtilsService.signSdJwt(issuer, payload, disclosable, {});
-    return { signed: this.envelope(credInReq.id, `data:application/vc+sd-jwt,${sdJwt}`), enveloped: sdJwt };
+    // identity-service sets the JWT `typ` to `vc+sd-jwt` unless the header overrides
+    // it, so only the OpenID4VCI 1.0 name is passed explicitly.
+    const header = format === 'dc+sd-jwt' ? { typ: 'dc+sd-jwt' } : {};
+    const sdJwt = await this.identityUtilsService.signSdJwt(issuer, payload, disclosable, header);
+    return { signed: this.envelope(credInReq.id, `data:application/${format},${sdJwt}`), enveloped: sdJwt };
   }
 
   // mso_mdoc has no W3C credentialSubject shape at all — claims live under

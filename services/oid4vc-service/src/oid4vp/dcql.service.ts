@@ -1,17 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import { normalizeFormat } from '../oid4vci/format.util';
 
-// SD-JWT VC's IANA-registered format identifier was renamed from `vc+sd-jwt`
-// to `dc+sd-jwt` partway through the spec's drafts. Some wallets' DCQL
-// parsers are a strict enum that only accepts one spelling and reject the
-// other — but this codebase's OID4VCI side still (correctly, for its own
-// draft target) publishes `vc+sd-jwt` as the credential format id. Treat
-// both spellings as the same format for DCQL matching purposes so either a
-// query or a presented credential can use either spelling without breaking
-// the other side.
-const SD_JWT_FORMAT_ALIASES = new Set(['vc+sd-jwt', 'dc+sd-jwt']);
+// The two SD-JWT VC spellings (`vc+sd-jwt`, `dc+sd-jwt`) name one format. Some
+// wallets' DCQL parsers accept only one spelling, so a query or a presented
+// credential may use either and still match the other side.
 export function sameFormat(a: string, b: string): boolean {
-  if (a === b) return true;
-  return SD_JWT_FORMAT_ALIASES.has(a) && SD_JWT_FORMAT_ALIASES.has(b);
+  return normalizeFormat(a) === normalizeFormat(b);
 }
 
 // Minimal DCQL (Digital Credentials Query Language, OID4VP 1.0) evaluator.

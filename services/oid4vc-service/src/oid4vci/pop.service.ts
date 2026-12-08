@@ -5,6 +5,7 @@ import {
   isSelfContainedDid,
   jwkPublicKeyEquals,
 } from '../utils/self-contained-did.util';
+import { loadConfig } from '../config/configuration';
 import * as jose from 'jose';
 
 export interface PopResult {
@@ -24,6 +25,7 @@ export interface PopResult {
 @Injectable()
 export class PopService {
   private readonly logger = new Logger(PopService.name);
+  private readonly config = loadConfig();
 
   constructor(private readonly identity: IdentityClient) {}
 
@@ -36,6 +38,13 @@ export class PopService {
     try {
       const header = jose.decodeProtectedHeader(proofJwt);
       const claims: any = jose.decodeJwt(proofJwt);
+
+      // OpenID4VCI 1.0 requires this `typ` on a key proof, so a JWT signed for some
+      // other purpose cannot be replayed here as a proof. Draft-13 wallets did not
+      // all send it, so it is only required outside draft-13 compatibility mode.
+      if (!this.config.draft13CompatMode && header.typ !== 'openid4vci-proof+jwt') {
+        return { valid: false, error: "proof header typ must be 'openid4vci-proof+jwt'" };
+      }
 
       // Determine holder key: inline JWK, or resolve DID from kid.
       let holderJwk: jose.JWK | undefined = header.jwk as jose.JWK;

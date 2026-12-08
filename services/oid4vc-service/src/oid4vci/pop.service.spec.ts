@@ -33,7 +33,7 @@ describe('PopService.verifyJwtProof', () => {
       ...claimOverrides,
     };
     return new jose.SignJWT(claims)
-      .setProtectedHeader({ alg: 'ES256', ...header })
+      .setProtectedHeader({ alg: 'ES256', typ: 'openid4vci-proof+jwt', ...header })
       .sign(privateKey);
   }
 
@@ -43,6 +43,33 @@ describe('PopService.verifyJwtProof', () => {
     sigBytes[Math.floor(sigBytes.length / 2)] ^= 0xff;
     return `${header}.${payload}.${sigBytes.toString('base64url')}`;
   }
+
+  describe('header typ', () => {
+    afterEach(() => {
+      delete process.env.DRAFT13_COMPAT_MODE;
+    });
+
+    it('a proof without typ openid4vci-proof+jwt is rejected in final 1.0 mode', async () => {
+      const { privateKey, publicJwk } = await makeKeyPair();
+      const jwt = await signProof(privateKey, { jwk: publicJwk, typ: 'JWT' });
+
+      const result = await service.verifyJwtProof(jwt, expected);
+
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain('openid4vci-proof+jwt');
+    });
+
+    it('a proof with no typ at all is tolerated in draft-13 compatibility mode', async () => {
+      process.env.DRAFT13_COMPAT_MODE = 'true';
+      service = new PopService(identity);
+      const { privateKey, publicJwk } = await makeKeyPair();
+      const jwt = await signProof(privateKey, { jwk: publicJwk, typ: undefined });
+
+      const result = await service.verifyJwtProof(jwt, expected);
+
+      expect(result.valid).toBe(true);
+    });
+  });
 
   it('inline jwk header (no kid/iss): valid, holderDid derived as did:jwk, holderKid undefined', async () => {
     const { privateKey, publicJwk } = await makeKeyPair();

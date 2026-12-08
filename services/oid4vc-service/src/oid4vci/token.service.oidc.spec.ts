@@ -18,7 +18,10 @@ describe('TokenService with a generic OIDC provider', () => {
     signKey = pair.privateKey;
     const jwk = { ...(await jose.exportJWK(pair.publicKey)), kid: 'idp-1', alg: 'RS256', use: 'sig' };
     server = createServer((req, res) => {
-      if (req.url === '/tenant-a/.well-known/openid-configuration') {
+      if (
+        req.url === '/tenant-a/.well-known/openid-configuration' ||
+        req.url === '/realms/tenant-a/.well-known/openid-configuration'
+      ) {
         discoveryHits += 1;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ issuer: `${base}/tenant-a`, jwks_uri: `${base}/keys/tenant-a.json` }));
@@ -78,6 +81,18 @@ describe('TokenService with a generic OIDC provider', () => {
     const token = await mint({ citizen_id: 'CIT-42' });
     await expect(makeService().validateAccessToken(`Bearer ${token}`)).resolves.toMatchObject({ subjectId: 'CIT-42' });
     expect(discoveryHits).toBe(0);
+  });
+
+  it('reads discovery at the in-cluster address when the public one is not reachable', async () => {
+    delete process.env.OIDC_ISSUER;
+    process.env.KEYCLOAK_PUBLIC_URL = 'http://keycloak.invalid';
+    process.env.KEYCLOAK_INTERNAL_URL = base;
+    process.env.KEYCLOAK_REALM = 'tenant-a';
+
+    const doc = await (makeService() as any).discovery();
+
+    expect(doc.jwks_uri).toBe(`${base}/keys/tenant-a.json`);
+    expect(discoveryHits).toBe(1);
   });
 
   it('reads roles from a configurable claim path', async () => {
