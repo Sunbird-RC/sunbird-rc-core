@@ -265,11 +265,12 @@ describe('CredentialsService.revokeCredential', () => {
 describe('CredentialsService.getStatusHistory', () => {
   it('lists the events oldest first', async () => {
     const { service, prisma } = buildState();
-    prisma.credentialStatusEvents.findMany.mockResolvedValue([{ action: 'SUSPEND' }]);
+    prisma.credentialStatusEvents.findMany.mockResolvedValue([{ action: 'SUSPEND', seq: 7 }]);
+    // seq is only for ordering and is not part of the response
     await expect(service.getStatusHistory('c1')).resolves.toEqual([{ action: 'SUSPEND' }]);
     expect(prisma.credentialStatusEvents.findMany).toHaveBeenCalledWith({
       where: { credentialId: 'c1' },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      orderBy: [{ createdAt: 'asc' }, { seq: 'asc' }],
     });
   });
 

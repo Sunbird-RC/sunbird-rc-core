@@ -257,4 +257,23 @@ maybe('suspension and reinstatement against a real database', () => {
       await prisma.statusReasons.delete({ where: { action_code: { action: 'SUSPEND', code: 'AUDIT_HOLD' } } });
     }
   });
+
+  it('changes made in the same millisecond come back in the order they happened, without the seq column', async () => {
+    const row = await issue();
+    const at = new Date();
+    // ids sort the opposite way to insertion, so only seq can give the right order
+    for (const [id, action, from, to] of [
+      ['zzz', 'SUSPEND', 'ISSUED', 'SUSPENDED'],
+      ['mmm', 'REINSTATE', 'SUSPENDED', 'ISSUED'],
+      ['aaa', 'SUSPEND', 'ISSUED', 'SUSPENDED'],
+      ['000', 'REVOKE', 'SUSPENDED', 'REVOKED'],
+    ]) {
+      await prisma.credentialStatusEvents.create({
+        data: { id: `${row.id}-${id}`, credentialId: row.id, action, fromStatus: from, toStatus: to, reasonCode: 'OTHER', createdAt: at },
+      });
+    }
+    const events = await creds.getStatusHistory(row.id);
+    expect(events.map((e) => e.action)).toEqual(['SUSPEND', 'REINSTATE', 'SUSPEND', 'REVOKE']);
+    expect(events.every((e) => !('seq' in e))).toBe(true);
+  });
 });

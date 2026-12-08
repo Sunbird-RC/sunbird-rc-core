@@ -75,6 +75,8 @@ model CredentialStatusEvents {
   reasonCode   String
   note         String?
   createdAt    DateTime @default(now())
+  // insertion order; breaks ties between changes made in the same millisecond
+  seq          Int      @default(autoincrement())
 
   @@index([credentialId, createdAt])
 }

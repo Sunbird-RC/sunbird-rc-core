@@ -41,6 +41,8 @@ import { LEGACY_DELETE_REASON, NOTE_MAX_LENGTH, STATUS_ACTIONS, StatusAction } f
 const VC_V1 = 'https://www.w3.org/2018/credentials/v1';
 const VC_V2 = 'https://www.w3.org/ns/credentials/v2';
 const NOTHING_PROMISED = ['NO_STATUS_ENTRY', 'UNSUPPORTED_FORMAT'];
+// Oldest first; seq (insertion order) breaks ties between changes in the same millisecond.
+export const STATUS_HISTORY_ORDER = [{ createdAt: 'asc' as const }, { seq: 'asc' as const }];
 
 
 @Injectable()
@@ -1098,10 +1100,11 @@ export class CredentialsService {
   async getStatusHistory(id: string) {
     const exists = await this.prisma.verifiableCredentials.findUnique({ where: { id }, select: { id: true } });
     if (!exists) throw new NotFoundException('Credential not found');
-    return this.prisma.credentialStatusEvents.findMany({
+    const events = await this.prisma.credentialStatusEvents.findMany({
       where: { credentialId: id },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      orderBy: STATUS_HISTORY_ORDER,
     });
+    return events.map(({ seq, ...event }) => event);
   }
 
   async getCredentialsBySubjectOrIssuer(
