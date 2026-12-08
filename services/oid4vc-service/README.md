@@ -417,7 +417,8 @@ redeploy.
 | `VAULT_TOKEN` | scoped policy token in production, not the root token |
 | `VAULT_BASE_URL` | e.g. `http://vault:8200/v1/` |
 | `VAULT_ROOT_PATH` | KV mount path, e.g. `kv` |
-| `SIGNING_ALGORITHM` | e.g. `Ed25519Signature2020` — governs the JSON-LD (`ldp_vc`) path; ES256/EC keys for the other formats are generated per-DID on demand |
+| `KEY_PROVIDER` | where signing keys are held: `vault-kv` (default, as in v2.1), `vault-transit`, `azure-keyvault`, `custom`; see `KEY_MANAGEMENT.md` |
+| `SIGNING_ALGORITHM` | e.g. `Ed25519Signature2020` — key type of new issuer DIDs (`Ed25519Signature2020`: Ed25519 `Ed25519VerificationKey2020`; `eddsa-rdfc-2022`: Ed25519 `Multikey`; `JsonWebSignature2020`: P-256). The `ldp_vc` proof follows the key type (`Ed25519VerificationKey2020` keys keep the v2.1 `Ed25519Signature2020` proof); ES256/EC keys for the other formats are generated per-DID on demand |
 | `ENABLE_AUTH` | enforced here via `src/auth/auth.guard.ts` |
 | `WEB_DID_BASE_URL` | only relevant if issuing `did:web` identifiers |
 

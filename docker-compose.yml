@@ -241,6 +241,22 @@ services:
       - JWKS_URI=${JWKS_URI}
       - ENABLE_AUTH=${ENABLE_AUTH}
       - WEB_DID_BASE_URL=${WEB_DID_BASE_URL}
+      # Signing keys (KEY_MANAGEMENT.md). Unset values keep v2.1 behaviour.
+      - KEY_PROVIDER=${KEY_PROVIDER-vault-kv}
+      - REQUIRED_KEY_ALGORITHMS=${REQUIRED_KEY_ALGORITHMS-Ed25519,P-256}
+      - ENFORCE_KEY_AUTHORITY=${ENFORCE_KEY_AUTHORITY-false}
+      - AUTHORITY_CLAIM=${AUTHORITY_CLAIM-authority}
+      # KEY_PROVIDER=vault-transit
+      - VAULT_TRANSIT_MOUNT=${VAULT_TRANSIT_MOUNT-transit}
+      # KEY_PROVIDER=azure-keyvault
+      - KEY_PROVIDER_URL=${KEY_PROVIDER_URL-}
+      - KEY_PROTECTION=${KEY_PROTECTION-hsm}
+      - KEY_PROVIDER_AUTH_METHOD=${KEY_PROVIDER_AUTH_METHOD-}
+      - AZURE_TENANT_ID=${AZURE_TENANT_ID-}
+      - AZURE_CLIENT_ID=${AZURE_CLIENT_ID-}
+      - AZURE_CLIENT_SECRET=${AZURE_CLIENT_SECRET-}
+      # KEY_PROVIDER=custom
+      - KEY_PROVIDER_MODULE=${KEY_PROVIDER_MODULE-}
     healthcheck:
       test:
         [ "CMD-SHELL", "curl -f http://localhost:3332/health || exit 1" ]
