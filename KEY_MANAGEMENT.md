@@ -6,7 +6,7 @@ identity-service signs credentials with issuer keys held by a key provider. The 
 |---|---|
 | Upgrading from v2.1 | Nothing. Existing DIDs, credentials and settings keep working. Back up Postgres and Vault first (section 8). |
 | Installing with Docker Compose | Run `setup_vault.sh` or `enable-v2.sh` as before. |
-| Wanting keys that never leave the KMS | Use Vault Transit (section 3) or Azure Key Vault (section 4). DIDs created before need their keys migrated first. |
+| Wanting keys that never leave the KMS | Use Vault Transit (section 3) or Azure Key Vault (section 4) for new installs. On an existing install, DIDs created before the switch cannot sign until their keys are migrated; no migration tool ships with this release. |
 
 ## 1. Providers
 
@@ -33,6 +33,14 @@ VAULT_TRANSIT_MOUNT=transit    # optional
 **Docker Compose:** `setup_vault.sh` and `enable-v2.sh` enable Transit.
 
 **Kubernetes:** enable Transit once (`vault secrets enable transit`).
+
+**Vault token:** in production, give identity-service a token with only this policy (`transit` is the mount):
+
+```hcl
+path "transit/keys/+"          { capabilities = ["create", "update", "read"] }
+path "transit/sign/+"          { capabilities = ["update"] }
+path "transit/sign/+/sha2-256" { capabilities = ["update"] }
+```
 
 ## 4. Azure Key Vault / Managed HSM
 
@@ -75,8 +83,8 @@ All optional; the defaults keep v2.1 behaviour.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `SIGNING_ALGORITHM` | `Ed25519Signature2020` | Key type of new DIDs; JSON-LD proofs follow the key. `eddsa-rdfc-2022` gives new DIDs a `Multikey` and W3C Data Integrity proofs |
-| `ENFORCE_KEY_AUTHORITY` | `false` | `true`: a key created by a caller whose token carries an authority signs only for callers with the same authority. Keys created without one, including every key from v2.1, sign for any caller |
+| `SIGNING_ALGORITHM` | `Ed25519Signature2020` | Key type of new DIDs; JSON-LD proofs follow the key. `eddsa-rdfc-2022` gives new DIDs a `Multikey` and W3C Data Integrity proofs, which verifiers must support (credentials-service does) |
+| `ENFORCE_KEY_AUTHORITY` | `false` | Needs `ENABLE_AUTH=true`, as the authority comes from the verified token. `true`: a key created by a caller whose token carries an authority signs only for callers with the same authority. Keys created without one, including every key from v2.1, sign for any caller |
 | `AUTHORITY_CLAIM` | `authority` | Token claim read as the caller's authority |
 | `REQUIRED_KEY_ALGORITHMS` | `Ed25519,P-256` | Key types the provider must support at startup |
 
@@ -93,7 +101,7 @@ All optional; the defaults keep v2.1 behaviour.
 | `Default key type ... is not supported` at startup | Azure: `SIGNING_ALGORITHM=JsonWebSignature2020` |
 | `Key creation failed`; log shows status `403` | Vault: token invalid. Azure: access not granted (section 4) |
 | `Key creation failed`; log shows status `404` | Vault: KV (or Transit for `vault-transit`) not enabled; run `setup_vault.sh` or `enable-v2.sh` |
-| Signing error mentions migration (`No signing key registered`, `must be migrated`) | DID created before switching to Transit or Azure; migrate its keys, or use `vault-kv` |
+| Signing error mentions migration (`No signing key registered`, `must be migrated`) | DID created before switching to Transit or Azure. Use `vault-kv` for it; no migration tool ships with this release |
 | Fails after Vault restart | Unseal Vault |
 
 ## 8. Audit log and rollback
