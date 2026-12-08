@@ -262,17 +262,22 @@ structurally different presentation shape, since mdoc has its own
 device-binding and session-transcript mechanism rather than a JWT wrapper.
 
 #### 3.8 Verification chain
-6. **oid4vc-service**: verifies holder/device signature, checks `nonce`/session-transcript freshness, verifies each embedded credential's signature + revocation status + holder binding (via `credentials-service /verify` for the JOSE/JSON-LD formats, or `@auth0/mdl`'s `Verifier` for mdoc), then evaluates the DCQL query against the disclosed claims
+6. **oid4vc-service**: verifies holder/device signature, checks `nonce`/session-transcript freshness, verifies each embedded credential's signature + revocation and suspension status + holder binding (via `credentials-service /verify` for the JOSE/JSON-LD formats, or `@auth0/mdl`'s `Verifier` for mdoc), then evaluates the DCQL query against the disclosed claims
 7. **oid4vc-service → Wallet**: `{status: "ok"}` (or `403` with a `checks` map showing exactly which stage failed)
 
 #### 3.9 Verifier polls the result
 8. **Verifier → oid4vc-service**: `GET /vp/status/:id`
 9. **oid4vc-service → Verifier**: `{verified: true, checks: {holderSignature, nonce, credentialSignatures, holderBinding, revocation, dcql}, claims, holderDid}`
 
-All six checks returning `OK` together is the cryptographic proof that (a)
-the presenter controls the holder/device key, (b) the presented VC(s) are
-genuine, unrevoked, and bound to that same holder, and (c) the disclosed
-claims satisfy exactly what the verifier asked for via DCQL.
+`holderSignature`, `nonce`, `credentialSignatures`, `holderBinding` and `dcql`
+must be `OK`. `revocation` is `OK` when credentials-service checked the
+credential's status, and `NOT_CHECKED` when the credential has no status
+mechanism (every mdoc) or its unchecked status was accepted. A credential
+that is revoked or suspended, or whose declared status could not be checked,
+is rejected (403) unless credentials-service has `ALLOW_UNCHECKED_STATUS=true`.
+Together they show that (a) the presenter controls the holder/device key,
+(b) the presented VC(s) are genuine and bound to that same holder, and (c) the
+disclosed claims satisfy exactly what the verifier asked for via DCQL.
 
 ---
 
@@ -901,6 +906,10 @@ content) for wallets to verify the template hasn't been tampered with. When
   to only the paths it needs.
 - **`STATUS_LIST_ENABLED=true`** on `credentials-service` if revocation
   should mean anything for OID4VP's `revocation` check.
+- **`CREDENTIAL_SERVICE_PUBLIC_URL=https://<your-domain>`** on
+  `credentials-service`. Status list addresses signed into credentials use it,
+  and external verifiers must be able to fetch `GET /credentials/status-list/...`
+  through the gateway.
 - **Key rotation:** decide and document a rotation cadence for the
   underlying DID keys — not implemented automatically.
 

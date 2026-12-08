@@ -21,7 +21,7 @@ A [NestJS](https://nestjs.com) service that issues, stores, verifies and revokes
 |---|---|
 | **Issue** | Validates a credential against its schema, gives it a DID, signs it and stores it. Four formats: JSON-LD (`ldp_vc`), JWT (`jwt_vc_json`), SD-JWT (`vc+sd-jwt`) and ISO mdoc (`mso_mdoc`). |
 | **Verify** | Checks the signature, expiry and revocation status, and returns one verdict (`verified`) with the details. |
-| **Revoke** | Marks a credential revoked and publishes the change to a signed status list. |
+| **Revoke, suspend, reinstate** | Records each change with a reason code and publishes it to signed status lists. |
 | **Status lists** | Maintains W3C Bitstring Status Lists, so any verifier can check revocation without calling the issuer. |
 | **Search and fetch** | Look credentials up by tag, issuer, subject or id. |
 | **Render** | Return a credential as JSON, PDF, HTML, plain text or a QR code. |
@@ -55,7 +55,12 @@ Interactive documentation (Swagger) is served at `/api` when the service is runn
 | `GET /credentials/:id` | Fetch a credential. The `Accept` header picks the output: `application/json` (default), `application/pdf` and `text/html` (need a `templateid` or `template` header), `text/plain`, `image/svg+xml` (QR code) |
 | `GET /credentials?tags=a,b&page=1&limit=10` | List credentials having any of the tags |
 | `POST /credentials/search?page=1&limit=10` | Find credentials by `issuer.id` and/or fields of the credential subject (JSON body) |
-| `DELETE /credentials/:id` | Revoke a credential |
+| `DELETE /credentials/:id` | Revoke a credential (older route; history records the reason code `UNSPECIFIED`) |
+| `POST /credentials/:id/revoke` | Revoke. Body `{ reasonCode, note? }` |
+| `POST /credentials/:id/suspend` | Suspend an `ISSUED` credential. Body `{ reasonCode, note? }` |
+| `POST /credentials/:id/reinstate` | Reinstate a `SUSPENDED` credential. Body `{ reasonCode, note? }`. A revoked credential is refused (409) |
+| `GET /credentials/status-reasons` | The reason codes a caller may use, per action, with a label and description for display. `?action=revoke\|suspend\|reinstate` narrows it |
+| `GET /credentials/:id/status-history` | Every status change: action, from, to, reason code, note, time. Oldest first |
 | `GET /credentials/:id/verify` | Verify a stored credential (the stored state is used as well) |
 | `POST /credentials/verify` | Verify a credential or presentation sent in the body |
 | `GET /credentials/status-list/:id` | The signed status list credential (W3C). Public, no login, cacheable (`Cache-Control`, `ETag`) |
@@ -82,13 +87,15 @@ Format-specific options:
 | `vc+sd-jwt` | `disclosable` (claims the holder may hide), `vct` (credential type), `holderJwk` or `holderKid` (key binding) |
 | `mso_mdoc` | `docType`, `namespaces`, `holderJwk` |
 
+A `credentialSubject` field with a name the service sets itself (`iss`, `iat`, `vct`, `jti`, `_sd`, `_sd_alg`, and `sub`, `exp`, `credentialStatus`, `status`, `cnf` when present) is refused with 400 for `vc+sd-jwt`.
+
 Steps: validate against the schema, create the credential's DID, reserve a status list position (when status is enabled), sign through identity-service, store, and return the result. For `ldp_vc` the response holds the signed JSON-LD credential. For the other formats `credential` is the compact string, ready for a wallet.
 
 Credentials issued with a status entry (status enabled) are issued as **VC Data Model 2.0** when they are JSON-LD or JWT: the 2.0 context (`https://www.w3.org/ns/credentials/v2`) replaces the 1.1 one, and `issuanceDate` / `expirationDate` become `validFrom` / `validUntil`. Bitstring Status List is defined for 2.0 only. SD-JWT VC keeps its own data model and carries an IETF status reference instead. mdoc carries no status. With status disabled, nothing changes.
 
 ## Verifying credentials
 
-`POST /credentials/verify` accepts `{ "verifiableCredential": ..., "options": { "challenge": "...", "domain": "..." } }`. The `options` are only needed for presentations that must be bound to a request. Verifiable presentations (JsonWebSignature2020) are supported, as are all four credential formats.
+`POST /credentials/verify` accepts `{ "verifiableCredential": ..., "options": { "challenge": "...", "domain": "..." } }`. The `options` are only needed for presentations that must be bound to a request. Verifiable presentations (JsonWebSignature2020) are supported, as are all four credential formats. A presentation returns only `{ "checks": [{ "proof": "OK" }] }` (plus `replay` when sent), with no `verified` or status fields: verify each embedded credential separately. On an internal error the response is `{ "errors": [...] }`.
 
 Response:
 
@@ -103,16 +110,16 @@ Response:
     "status": "OK",
     "statusAccepted": true,
     "statusDetails": [{ "purpose": "revocation", "result": "OK" }],
-    "revoked": "OK"
-  }],
-  "warnings": []
+    "revoked": "OK",
+    "suspended": "OK"
+  }]
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `verified` | The final verdict. True only when the signature is valid, the credential has not expired and is already valid, and the status is accepted by the policy. |
-| `status` (top level) | The stored lifecycle state (`ISSUED`, `REVOKED`). Present for `GET /credentials/:id/verify`. |
+| `verified` | The final verdict. True only when the signature is valid (and `challenge` / `domain` match when sent), the credential has not expired and is already valid, and the status is accepted by the policy. |
+| `status` (top level) | The stored lifecycle state (`ISSUED`, `SUSPENDED`, `REVOKED`). Present only for `GET /credentials/:id/verify`. |
 | `checks[0].proof` | `OK` or `NOK` |
 | `checks[0].expired` | `OK`, or `NOK` when expired (JWT `exp`, `validUntil` or `expirationDate`) |
 | `checks[0].validFrom` | `OK`, or `NOK` when not valid yet (JWT `nbf`, `validFrom` or `issuanceDate`), allowing `VERIFY_CLOCK_SKEW_SECONDS` |
@@ -120,8 +127,9 @@ Response:
 | `checks[0].status` | `OK`, `FAILED` or `NOT_CHECKED` (see below) |
 | `checks[0].statusAccepted` | Whether the policy accepts that status |
 | `checks[0].statusDetails` | One entry per status purpose, with a `reason` when relevant |
+| `checks[0].suspended` | `OK` or `NOK`. Present only when a suspension entry was checked or the stored state is `SUSPENDED`. |
 | `checks[0].revoked` | **Deprecated**, use `status`. `OK` or `NOK`; omitted when status is `NOT_CHECKED`. |
-| `warnings` | Notes such as "status not checked: NO_STATUS_ENTRY" |
+| `warnings` | Present only when something was not checked, for example "status not checked: NO_STATUS_ENTRY" |
 
 ## Credential status (revocation)
 
@@ -212,10 +220,10 @@ Any failure gives `NOT_CHECKED`. A verified list is remembered for a minute, key
 Status lists are public so any verifier can check revocation.
 
 - **No login.** The service has no authentication of its own. The gateway (`nginx/nginx.conf`) exposes exactly `GET /credentials/status-list/` and nothing else under `/credentials/`.
-- **Cacheable.** `Cache-Control: public, max-age=<ttl>` and an `ETag` that changes whenever the list changes. A request with a matching `If-None-Match` gets `304 Not Modified`.
+- **Cacheable.** `Cache-Control: max-age=<ttl>` and an `ETag` that changes whenever the list changes. A request with a matching `If-None-Match` gets `304 Not Modified`. A suspension list has no token route (404).
 - **`ttl`.** The W3C list carries `ttl` in **milliseconds**, the IETF token in **seconds**, both from `STATUS_LIST_TTL` (default 300 s). A revocation reaches verifiers within that time.
 - **No tracking.** Nothing records who fetches a list: the routes do not log requests, and the gateway location has `access_log off`.
-- **IETF token.** `typ: statuslist+jwt`, signed by the list issuer. Payload: `iss`, `sub` (the token URL, equal to the credential's `uri`), `iat`, `exp` (24 h), `ttl`, and `status_list = { bits: 1, lst }`. `lst` is zlib-compressed, base64url, with the least significant bit of each byte first. A signed token is reused until the list changes or its `ttl` passes.
+- **IETF token.** `typ: statuslist+jwt`, signed by the list issuer. Payload: `iss`, `sub` (the token URL, equal to the credential's `uri`), `iat`, `exp` (24 h), `ttl`, and `status_list = { bits: 2, lst }`: two bits per credential, 0 valid, 1 invalid (revoked), 2 suspended, built from the revocation list plus the database's suspended rows. `lst` is zlib-compressed, base64url, with the least significant bit first. A signed token is reused until the list changes or its `ttl` passes.
 
 ### Revoking
 
@@ -229,26 +237,66 @@ Until the list is updated, a verifier reading **only the published list** may st
 
 **Revocation is permanent.** Nothing in this service turns a revocation bit off. Two writers updating one list at once cannot overwrite each other: a list update is only accepted if the list is unchanged since it was read, otherwise it is redone on the newer list.
 
+### Suspension and reinstatement
+
+A suspended credential is paused, not cancelled. Each issuer has a second list with `statusPurpose: suspension`, and each new credential carries two entries in `credentialStatus`: revocation first, suspension second. Suspension bits can return to 0; revocation bits cannot. Keeping them in separate lists means reinstating can never undo a revocation.
+
+| Operation | Allowed from | Result |
+|---|---|---|
+| `suspend` | `ISSUED` | `SUSPENDED`. Verify: `FAILED`, reason `SUSPENDED`, `suspended: NOK`, `revoked: OK` |
+| `reinstate` | `SUSPENDED` | `ISSUED`. The same credential verifies again |
+| `revoke` | any state (an already revoked credential: no change, no new history entry) | `REVOKED`, permanent. Suspend and reinstate are then refused (409) |
+
+- `reasonCode` is required and must be an active code for that action (400 otherwise, and the message lists them). `note` is optional free text up to 500 characters; do not enter personal data. Both are trimmed, and a blank `note` is stored as empty. Each change is stored in `CredentialStatusEvents` in the same transaction as the state change.
+
+The codes live in the `StatusReasons` table, not in the code. The migration seeds the ones below; the front end reads the current list from `GET /credentials/status-reasons`. To add a code, insert a row. To retire one, set `active` to false: it is refused at once, and history rows that used it keep it (there is no foreign key). `sortOrder` sets the display order. No deployment is needed.
+
+| Action | Seeded `reasonCode` values |
+|---|---|
+| `revoke` | `ISSUED_IN_ERROR`, `FRAUD`, `CREDENTIAL_LOST_OR_STOLEN`, `HOLDER_REQUEST`, `NO_LONGER_ELIGIBLE`, `OTHER` |
+| `suspend` | `UNDER_INVESTIGATION`, `HOLDER_REQUEST`, `PENDING_DOCUMENTS`, `ADMINISTRATIVE_HOLD`, `OTHER` |
+| `reinstate` | `INVESTIGATION_CLEARED`, `ISSUE_RESOLVED`, `HOLDER_REQUEST`, `SUSPENDED_IN_ERROR`, `OTHER` |
+
+
+| Route | Success response | Errors |
+|---|---|---|
+| `POST /credentials/:id/revoke`, `/suspend`, `/reinstate` | `{ id, status, previousStatus, action, reasonCode, note }` | 400 `reasonCode` missing, unknown or inactive for the action, or `note` too long or not text. 404 unknown id. 409 for suspend and reinstate: the credential is revoked, is not in the required state, has no suspension entry (suspend), or changed during the request. |
+| `GET /credentials/:id/status-history` | Array, oldest first: `{ id, credentialId, action, fromStatus, toStatus, reasonCode, note, createdAt }` | 404 unknown id |
+| `GET /credentials/status-reasons[?action=]` | `{ "REVOKE": [{ code, label, description }], "SUSPEND": [...], "REINSTATE": [...] }`, active codes only, in `sortOrder` | 400 for any other `action` |
+
+- The old `DELETE /credentials/:id` route takes no reason; its history entry uses `UNSPECIFIED`, which is not in `StatusReasons` and cannot be sent to the new routes. The history has no "who" field: the service has no authentication and stores no actor.
+- Two requests racing cannot both succeed: the state change only applies if the credential is still in the state that was checked (the loser gets 409).
+- The suspension list is updated straight away and retried by the sync worker, like revocation. The database state counts immediately when verifying by id. The reconcile job repairs a suspension list in both directions.
+- A credential issued before suspension existed, an mdoc, or any credential issued while `STATUS_SUSPENSION_ENABLED=false` or `STATUS_LIST_ENABLED=false` has no suspension entry. The entry is signed into the credential and cannot be added later. Suspending it returns 409; revoke and reissue instead.
+- A suspension list is public like a revocation list but has no `/token` (its single bit would read as "invalid", so a suspension would look revoked). The `/token` of a revocation list is a 2-bit token that also shows suspension (value 2), read from the database. SD-JWT carries both in `status.status_list`, and the suspension entry also appears in the plain-text `credentialStatus`. Verify by id lets the stored state decide suspension both ways.
+
 ### Keeping the database and the lists in step
 
 The background worker (only when `STATUS_LIST_ENABLED=true`) runs two jobs:
 
-- **Sync** (every `STATUS_SYNC_INTERVAL_MS`): applies revocations that have not reached their list, and logs an error line starting `STATUS_SYNC_ALERT` when one has waited longer than `STATUS_SYNC_ALERT_AFTER_MS` (default 15 minutes). Alert on that log line.
+- **Sync** (every `STATUS_SYNC_INTERVAL_MS`): applies revocations and suspension changes that have not reached their list, and logs an error line starting `STATUS_SYNC_ALERT` when one has waited longer than `STATUS_SYNC_ALERT_AFTER_MS` (default 15 minutes). Alert on that log line.
 - **Reconciliation** (every `STATUS_RECONCILE_INTERVAL_MS`, first pass a minute after start): compares the database with every list, in both directions.
-  - revoked in the database but the bit is off: set again
-  - bit on but no revoked credential in the database: logged as `STATUS_RECONCILE_ALERT`, and **never cleared**
+  - revocation lists: revoked in the database but the bit is off: set again. Bit on but no revoked credential in the database: logged as `STATUS_RECONCILE_ALERT`, and **never cleared**
+  - suspension lists: the database wins in both directions (a bit is set or cleared to match the stored state)
 
 ### Positions are random
 
-Positions are chosen at random and reserved in the `StatusListAllocations` table, so two credentials never share one and a position does not reveal when a credential was issued. Taking a slot (the counter) and reserving the position happen in **one database transaction**, so a failure cannot use up a slot without a position. A list is retired when `STATUS_LIST_FILL_LIMIT` of it has been handed out, and a new list is started. Issuance **fails** if a position cannot be reserved, rather than issuing a credential that cannot be revoked.
+Positions are chosen at random and reserved in the `StatusListAllocations` table, so two credentials never share one and a position does not reveal when a credential was issued. Taking a slot (the counter) and reserving the position happen in **one database transaction**, so a failure cannot use up a slot without a position. A list is retired when `STATUS_LIST_FILL_LIMIT` of it has been handed out, and a new list is started. Issuance **fails** (500, `Problem allocating status list index`) if a position cannot be reserved, rather than issuing a credential that cannot be revoked.
 
 ### Upgrading from RevocationList2020
 
 Run the migrations (`prisma migrate deploy`). Nothing else is required.
 
+| Migration | Effect |
+|---|---|
+| `status_list_sync` | Adds `statusListSynced` (default true). Marks credentials already `REVOKED` that have a list position as not synced, so the worker re-applies them once |
+| `status_list_random_allocation` | Adds `latestListFormat` (default `RevocationList2020`) and `latestListLength` (default 100000) to `RevocationLists`. Creates `StatusListAllocations` |
+| `status_suspension` | Adds `SUSPENDED` to `VCStatus` and the suspension columns. Makes `RevocationLists` unique per `(issuer, purpose)`. Creates `CredentialStatusEvents` and `StatusReasons` (seeded) |
+| `status_events_seq` | Adds `CredentialStatusEvents.seq`, which orders changes made in the same millisecond |
+
 - New credentials get the new entry, and the issuer's next allocation starts a new Bitstring list.
 - JSON-LD and JWT credentials issued with a status entry are now VC 2.0 (see Issuing). Earlier credentials stay as they were.
-- Old credentials keep their entry and list. They still verify and can still be revoked.
+- Old credentials keep their entry and list. They still verify and can still be revoked. They cannot be suspended: they have no suspension entry, and one cannot be added to a signed credential.
 - Credentials already `REVOKED` in the database are re-applied to their lists once, which repairs any earlier case where the list was never updated.
 - Verification now **also** checks the list's signature, issuer and dates. A legacy list whose signature cannot be verified turns its credentials `NOT_CHECKED`, and so rejected by default.
 
@@ -263,14 +311,15 @@ Environment variables:
 | `SCHEMA_BASE_URL` | required | credential-schema service base URL |
 | `PORT` | `3000` | HTTP port |
 | `CREDENTIAL_SERVICE_BASE_URL` | none | Base URL of this service. Used for the verify link inside QR codes, and as the fallback for the public URL below. In the Docker deployment it is the internal address. |
-| `CREDENTIAL_SERVICE_PUBLIC_URL` | falls back to the above | Public **HTTPS** base URL reachable by external verifiers. Used for the status list addresses and the SD-JWT `status.status_list.uri`. Set it in any real deployment. |
+| `CREDENTIAL_SERVICE_PUBLIC_URL` | none (the SD-JWT token address falls back to the variable above) | Public **HTTPS** base URL reachable by external verifiers. Sets the W3C list address and the SD-JWT `status.status_list.uri`. Without it and without `CREDENTIAL_SERVICE_BASE_URL`, issuing an SD-JWT with a status fails. Set it in any real deployment. |
 | `QR_TYPE` | link | `W3C_VC` puts the whole credential in the QR code. Anything else puts a link to `/credentials/:id/verify`. |
 | `STATUS_LIST_ENABLED` | `false` | Embed a status entry when issuing and check it when verifying |
-| `STATUS_LIST_BASE_URL` | `<public URL>/credentials/status-list` when a public URL is set | Where W3C status lists are published. Without any public URL the entry holds the list id, and only this service can resolve it. |
+| `STATUS_SUSPENSION_ENABLED` | `true` | Give every new credential a suspension entry. `false`: one entry, no suspension. Only has an effect when `STATUS_LIST_ENABLED=true` |
+| `STATUS_LIST_BASE_URL` | `<CREDENTIAL_SERVICE_PUBLIC_URL>/credentials/status-list` when that is set | Where W3C status lists are published, used as given (the `CREDENTIAL_SERVICE_BASE_URL` fallback does not apply). With neither, the entry holds the list id, and only this service can resolve it. |
 | `STATUS_LIST_LENGTH` | `131072` | Positions per list (the W3C minimum). Applies to new lists only. |
 | `STATUS_LIST_MIN_LENGTH` | `131072` | Shortest Bitstring list a verifier accepts |
 | `STATUS_LIST_FILL_LIMIT` | `0.5` | Fraction of a list handed out before a new one starts |
-| `STATUS_LIST_TTL` | `300` | Seconds a verifier may cache a list. Published as the W3C `ttl` (in ms), the IETF `ttl` (in s) and `Cache-Control: max-age`. |
+| `STATUS_LIST_TTL` | `300` | Seconds a verifier may cache a list. Published as the W3C `ttl` (in ms), the IETF `ttl` (in s) and `Cache-Control: max-age`. `0` is allowed (the token is then not reused); an invalid or negative value gives 300. |
 | `STATUS_TRUSTED_ISSUERS` | none | Comma-separated DIDs trusted to publish a status list for another issuer's credentials |
 | `STATUS_SYNC_INTERVAL_MS` | `60000` | How often pending revocations are applied. `0` turns it off. |
 | `STATUS_SYNC_ALERT_AFTER_MS` | `900000` | A revocation waiting longer than this raises `STATUS_SYNC_ALERT` |
@@ -280,6 +329,8 @@ Environment variables:
 | `SHADOW_DATABASE_URL` | none | Only for `prisma migrate dev` (creating migrations) |
 
 `ENABLE_AUTH` and `JWKS_URI` appear in the compose files but this service does not read them. See [Limitations](#limitations).
+
+The repository's root `docker-compose.yml` passes only `STATUS_LIST_ENABLED`, `STATUS_LIST_TTL` and `CREDENTIAL_SERVICE_PUBLIC_URL` to the service. Any other variable above must be added to its `environment:` block to take effect.
 
 ## Running locally
 
@@ -309,10 +360,12 @@ Schema: `prisma/schema.prisma`. History: `prisma/migrations/`.
 | Table | Contents |
 |---|---|
 | `VerifiableCredentials` | Issued credentials, and the signed status lists themselves |
-| `RevocationLists` | Per issuer: the current status list, its format and size, and how many positions are used |
+| `RevocationLists` | Per issuer and purpose (`revocation`, `suspension`): the current status list, its format and size, and how many positions are used |
 | `StatusListAllocations` | Reserved `(list, position)` pairs |
+| `CredentialStatusEvents` | Status history: `credentialId`, `action`, `fromStatus`, `toStatus`, `reasonCode`, `note`, `createdAt`, and `seq` (insertion order, breaks ties) |
+| `StatusReasons` | Reason codes per action: `action`, `code`, `label`, `description`, `active`, `sortOrder` |
 
-Key columns on `VerifiableCredentials`: `status` (`PENDING`, `ISSUED`, `REVOKED`), `format`, `statusListCredential` and `statusListIndex` (where its flag is), and `statusListSynced` (false while a revocation has not reached the published list).
+Key columns on `VerifiableCredentials`: `status` (`PENDING`, `ISSUED`, `SUSPENDED`, `REVOKED`), `format`, `statusListCredential` / `statusListIndex` / `statusListSynced` (where its revocation flag is; `statusListSynced` is false while a revocation has not reached the published list), and `suspensionListCredential` / `suspensionListIndex` / `suspensionListSynced` (the same for suspension).
 
 ```bash
 yarn prisma migrate deploy    # apply migrations (production)
@@ -351,7 +404,8 @@ src/
   app.controller.ts          GET /health
   credentials/
     credentials.controller.ts  HTTP routes
-    credentials.service.ts     issue, verify, revoke, search
+    credentials.service.ts     issue, verify, revoke, suspend, reinstate, search
+    status-reasons.ts          action names, note limit, legacy reason code
     dto/                       request and response shapes
     documents.ts               JSON-LD contexts bundled for offline use
     utils/
@@ -359,7 +413,9 @@ src/
       schema.utils.service.ts       calls credential-schema
       credential-format.service.ts  signing per format
       status-list.service.ts        status lists: allocate, check, revoke
-      status-list-sync.worker.ts    background job applying pending revocations
+      status-list-sync.worker.ts    background job: applies pending changes and reconciles
+      status-list-uri.ts            public addresses of lists and tokens
+      status-list-repair.ts         repairs a stored list's proof and context to the form that was signed
       rendering.utils.service.ts    PDF, HTML and QR output
   revocation-list/           bit-string helper used by the status lists
 prisma/                      schema and migrations
@@ -368,13 +424,14 @@ test/                        end-to-end tests
 
 ## Limitations
 
-- **No authentication.** The service does not check callers. Protect it at the gateway or network level. Only the status list routes are meant to be public.
+- **No authentication and no actor.** The service does not check callers and stores no actor with a status change. Protect it at the gateway or network level. Only the two status list routes are meant to be public.
 - **Status lists hosted on other servers are not fetched.** They return `NOT_CHECKED` (`REMOTE_LIST_NOT_SUPPORTED`), so credentials from another issuer that carry a status are rejected by the default policy. Fetching needs safeguards (trusted issuers only, HTTPS only, no private addresses, size and time limits, caching) that are not built yet.
-- **Only revocation is issued.** Suspension and reinstatement are not implemented yet.
-- **mdoc credentials have no status mechanism** and report `NOT_CHECKED` (accepted with a warning). The IETF Token Status List also covers mdoc, but the status reference would have to go inside the mdoc.
+- **Suspension is not authorised here.** The registry checks Keycloak on its own revoke route only, and that route calls the older `DELETE /credentials/:id`. The suspend, reinstate, revoke and history routes are not proxied by `nginx/nginx.conf`; keep them internal or add authorisation at the gateway.
+- **mdoc credentials have no status mechanism** and report `NOT_CHECKED` (accepted with a warning; oid4vc-service reports `checks.revocation` as `NOT_CHECKED` for them). The IETF Token Status List also covers mdoc, but the status reference would have to go inside the mdoc.
 - **JWT VC keeps the nested `vc` claim shape.** With a status entry it is a VC 2.0 credential in that shape, not the VC-JOSE-COSE form.
-- **The IETF Token Status List is still an IETF draft** (draft-ietf-oauth-status-list). It only uses one bit per entry (valid or revoked).
+- **The IETF Token Status List is still an IETF draft** (draft-ietf-oauth-status-list). The token uses two bits per entry (0 valid, 1 revoked, 2 suspended).
 - A signed IETF token is a JWT. The CWT form (used for mdoc) is not produced.
+- `CREDENTIAL_SERVICE_PUBLIC_URL` must be a public HTTPS address. It is signed into each credential and cannot be corrected later; the service does not check that it is HTTPS or reachable.
 - The issuer key of a `did:rcw` issuer only resolves inside Sunbird RC. External verifiers need a `did:web` issuer (set `WEB_DID_BASE_URL` on identity-service).
 
 ## Authors and links
