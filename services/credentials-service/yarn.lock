@@ -368,7 +368,38 @@
   resolved "https://registry.npmjs.org/@digitalbazaar/credentials-context/-/credentials-context-3.2.0.tgz"
   integrity sha512-WruXZAF182pCYq/z2JPJ4N4mVDu6pd/hr7widdCqbKekA53BXHoX7XhL9tmRmQ8kfmkaStBfla67QHhkchWYBQ==
 
-"@digitalbazaar/ed25519-multikey@^1.1.0":
+"@digitalbazaar/data-integrity-context@^2.0.1":
+  version "2.0.1"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/data-integrity-context/-/data-integrity-context-2.0.1.tgz#e412ff56d5beb9e2c93dcd87afcfd327745ea452"
+  integrity sha512-XpXUzId6ZIEaNq9R+Fv3LrArj1bRj0QX3yfYgxi2bGZGIMs8EkdwsQdzTq38cmHXBQz4DASVun7mBtwrEqjf3g==
+
+"@digitalbazaar/data-integrity@^2.5.0":
+  version "2.5.0"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/data-integrity/-/data-integrity-2.5.0.tgz#3fe9eee7bbe750da8977866c8f8ded16bf7d4ce2"
+  integrity sha512-ohIieLfgtPQU9BYfj0eKNiz55/ZDOk5YSE9FN/Hn0eXzI8WQzLkzRvC8pvBnzuzXDgCsjPdSqYvzok5PoClMBQ==
+  dependencies:
+    base58-universal "^2.0.0"
+    base64url-universal "^2.0.0"
+    jsonld-signatures "^11.3.0"
+
+"@digitalbazaar/ecdsa-multikey@^1.6.0":
+  version "1.8.0"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/ecdsa-multikey/-/ecdsa-multikey-1.8.0.tgz#6b079af909bbeae9fcdd7f0476a6bfb5da8c162b"
+  integrity sha512-Xo4oBCb0bJv6PYNBrLBZfR/jA2uNd9Bi+YTnadFtxTbhMQrSN0nTw3OnTBOOC7zxtL3t4N00ZweQM4zhsV6gVQ==
+  dependencies:
+    base58-universal "^2.0.0"
+    base64url-universal "^2.0.0"
+
+"@digitalbazaar/ecdsa-rdfc-2019-cryptosuite@^1.3.0":
+  version "1.3.0"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/ecdsa-rdfc-2019-cryptosuite/-/ecdsa-rdfc-2019-cryptosuite-1.3.0.tgz#2df4a8e75ebb91e3e25c48e060b11ef99a094875"
+  integrity sha512-Rhg++GnGWHJ29QyWTFW0tRqd/uGLADIsLVEq10zEIAY7D9ScoSLtyYzwZ/zBueBTXHXrtDUEL5SfrSvcKTLFyg==
+  dependencies:
+    "@digitalbazaar/ecdsa-multikey" "^1.6.0"
+    jsonld "^9.0.0"
+    rdf-canonize "^5.0.0"
+
+"@digitalbazaar/ed25519-multikey@^1.0.0", "@digitalbazaar/ed25519-multikey@^1.1.0":
   version "1.1.0"
   resolved "https://registry.npmjs.org/@digitalbazaar/ed25519-multikey/-/ed25519-multikey-1.1.0.tgz"
   integrity sha512-e5FW8ly5KlbK1ah/C0r9d7Xy4nMPXrQJq1yg87Z6A3kasTr4q1KYgIqPzWHGlx9Ng8KEBLEndjuZ4iI89cL94A==
@@ -420,6 +451,15 @@
     base64url-universal "^2.0.0"
     crypto-ld "^7.0.0"
 
+"@digitalbazaar/eddsa-rdfc-2022-cryptosuite@^1.3.0":
+  version "1.3.0"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/eddsa-rdfc-2022-cryptosuite/-/eddsa-rdfc-2022-cryptosuite-1.3.0.tgz#6c406554e2056d7a78ce06248f0efc6c3419071a"
+  integrity sha512-IcxYKnxYEaJ1xLEcsddIYb+ooQPQ8pM54NKDDH5eDpF8pEY5E/dqrkJv+o6yHUuoXDjwjhvPQSj6nE0rF32Q/w==
+  dependencies:
+    "@digitalbazaar/ed25519-multikey" "^1.0.0"
+    jsonld "^9.0.0"
+    rdf-canonize "^5.0.0"
+
 "@digitalbazaar/http-client@^3.4.1":
   version "3.4.1"
   resolved "https://registry.npmjs.org/@digitalbazaar/http-client/-/http-client-3.4.1.tgz"
@@ -444,6 +484,11 @@
   dependencies:
     base64url-universal "^2.0.0"
     jsonld-signatures "^11.0.0"
+
+"@digitalbazaar/multikey-context@^2.0.1":
+  version "2.0.1"
+  resolved "https://registry.yarnpkg.com/@digitalbazaar/multikey-context/-/multikey-context-2.0.1.tgz#80714c799f1ce6d64f35b38bae10897c66534202"
+  integrity sha512-fHuaJNWpHLZH20GQemS+iPUn7/GuZ62UGhpmD9aZuKvN62lrPTeBK1V6C1BvfdIIWRsCqa1CUda+PDZa6d6X1A==
 
 "@digitalbazaar/security-context@^1.0.0":
   version "1.0.1"
@@ -4748,7 +4793,7 @@ jsonld-signatures@^11.1.0:
     jsonld "^8.0.0"
     serialize-error "^8.1.0"
 
-jsonld-signatures@^11.6.0:
+jsonld-signatures@^11.3.0, jsonld-signatures@^11.6.0:
   version "11.6.0"
   resolved "https://registry.npmjs.org/jsonld-signatures/-/jsonld-signatures-11.6.0.tgz"
   integrity sha512-hzYNZXnfy4cUFf9aiFBtduUz+cknbfBLWtTKvoqVyP2ECPwqfsfkHWFlhccWfAKV/LJkPLyKZRwC1B4T5LO4ZQ==

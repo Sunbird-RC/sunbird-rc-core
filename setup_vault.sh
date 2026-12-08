@@ -3,7 +3,7 @@
 # This script does the following things
 # * Start a vault instance with vault/vault.json configuration
 # * Unseal the vault
-# * Create a v2 kv engine
+# * Enable the Transit secrets engine (identity-service signing keys)
 # * Prints the unseal keys and root token
 # * This script does not automatically unseal vault on restarts, it only works with fresh installations
 
@@ -37,7 +37,7 @@ until check_vault_status; do
 done
 
 
-if [[ $vault_status == *"Initialized     true"* ]]; then
+if [[ $vault_status =~ Initialized[[:space:]]+true ]]; then
     echo "Vault is initialized already. Unsealing if it is not unsealed"
 else
   # keys contains ansi escape sequences, remove them if any
@@ -59,11 +59,21 @@ docker-compose -f "$COMPOSE_FILE" exec -T "$SERVICE_NAME" vault operator unseal 
 
 root_token=$(sed -n 's/Initial Root Token: \(.*\)/\1/p' keys.txt | tr -dc '[:print:]')
 
-if [[ $vault_status == *"Initialized     true"* ]]; then
-    echo "Vault is initialized already. Skipping creating a KV engine"
-else
+if [[ ! $vault_status =~ Initialized[[:space:]]+true ]]; then
   sed -i "s/VAULT_TOKEN=.*/VAULT_TOKEN=$root_token/" ".env"
-  docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable -path=kv kv-v2
+fi
+
+# Enable the secrets engines that are not enabled yet, on fresh and existing (e.g. upgraded v2.1) installs alike.
+secrets=$(docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets list 2>&1)
+if [[ $secrets != *$'\n'"transit/"* ]]; then
+  docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable transit
+fi
+# KEY_PROVIDER=vault-kv (the default) keeps signing keys in the KV v2 engine instead of Transit.
+key_provider="${KEY_PROVIDER:-$(sed -n 's/^KEY_PROVIDER=\([^#[:space:]]*\).*/\1/p' .env 2>/dev/null)}"
+if [[ "${key_provider:-vault-kv}" == "vault-kv" ]]; then
+  if [[ $secrets != *$'\n'"kv/"* ]]; then
+    docker-compose -f "$COMPOSE_FILE" exec -e VAULT_TOKEN=$root_token -T "$SERVICE_NAME" vault secrets enable -path=kv kv-v2
+  fi
 fi
 
 echo -e "\nNOTE: KEYS ARE STORED IN keys.txt"

@@ -1,4 +1,5 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Post, Req } from '@nestjs/common';
+import { signContextFrom } from '../keys/sign-context';
 import { SignJsonDTO } from './dtos/Sign.dto';
 import { VerifyJsonDTO } from './dtos/Verify.dto';
 import {
@@ -26,8 +27,8 @@ export class VcController {
   @ApiBadRequestResponse({ description: 'Bad Request' })
   @ApiInternalServerErrorResponse({ description: 'Internal Server Error' })
   @Post('/sign')
-  sign(@Body() body: SignJsonDTO) {
-    return this.VcService.sign(body.DID, body.payload);
+  sign(@Body() body: SignJsonDTO, @Req() req: any) {
+    return this.VcService.sign(body.DID, body.payload, signContextFrom(req));
   }
 
   @ApiOperation({ summary: 'Verify a signed VC' })
@@ -39,8 +40,8 @@ export class VcController {
   @ApiOperation({ summary: 'Sign a payload as a compact JWS/JWT (ES256)' })
   @ApiOkResponse({ description: 'Signed JWT returned' })
   @Post('/sign-jwt')
-  async signJwt(@Body() body: SignJwtDTO) {
-    const jwt = await this.jwtSigner.signJwt(body.DID, body.payload, body.header || {});
+  async signJwt(@Body() body: SignJwtDTO, @Req() req: any) {
+    const jwt = await this.jwtSigner.signJwt(body.DID, body.payload, body.header || {}, signContextFrom(req));
     return { jwt };
   }
 
@@ -53,12 +54,13 @@ export class VcController {
   @ApiOperation({ summary: 'Sign an SD-JWT with selectively disclosable claims' })
   @ApiOkResponse({ description: 'SD-JWT returned' })
   @Post('/sign-sd-jwt')
-  async signSdJwt(@Body() body: SignSdJwtDTO) {
+  async signSdJwt(@Body() body: SignSdJwtDTO, @Req() req: any) {
     const sdJwt = await this.jwtSigner.signSdJwt(
       body.DID,
       body.payload,
       body.disclosable || [],
       body.header || {},
+      signContextFrom(req),
     );
     return { sdJwt };
   }
@@ -80,12 +82,14 @@ export class VcController {
       namespaces: Record<string, Record<string, any>>;
       deviceKeyJwk?: Record<string, any>;
     },
+    @Req() req: any,
   ) {
     const mdoc = await this.mdocSigner.signMdoc(
       body.DID,
       body.docType,
       body.namespaces,
       body.deviceKeyJwk,
+      signContextFrom(req),
     );
     return { mdoc };
   }

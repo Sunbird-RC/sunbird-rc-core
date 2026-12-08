@@ -1,3 +1,4 @@
+import * as bs58 from 'bs58';
 // oid4vp.service.ts transitively imports @auth0/mdl (via mdoc-presentation.util.ts)
 // for the mso_mdoc presentation path, which this suite doesn't exercise.
 // @auth0/mdl's cose-kit dependency uses a Node "imports" subpath
@@ -941,6 +942,32 @@ describe('Oid4vpService — submitResponse', () => {
       const stored = await store.get<any>(key);
       expect(stored.result.algs).toEqual(['ES256', 'EdDSA']);
     });
+
+    it('reports the algorithm named by a Data Integrity cryptosuite', async () => {
+      const service = makeService();
+      const { state, key } = await pexTxn();
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+      await submit(service, state, injiVp({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022', proofValue: 'z...' }));
+      const stored = await store.get<any>(key);
+      expect(stored.result.algs).toEqual(['ES256', 'EdDSA']);
+    });
+
+    it.each([[64, ['ES256']], [96, ['ES256', 'ES384']], [10, ['ES256', 'ecdsa-rdfc-2019']]])(
+      'reports an ecdsa-rdfc-2019 proof with a %i-byte signature as %j',
+      async (bytes: number, algs: string[]) => {
+        const service = makeService();
+        const { state, key } = await pexTxn();
+        credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+        pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
+
+        const proofValue = `z${bs58.encode(Buffer.alloc(bytes, 1))}`;
+        await submit(service, state, injiVp({ type: 'DataIntegrityProof', cryptosuite: 'ecdsa-rdfc-2019', proofValue }));
+        const stored = await store.get<any>(key);
+        expect(stored.result.algs).toEqual(algs); // the presentation itself is ES256
+      },
+    );
 
     it('reports an unrecognised credential proof suite as itself, so an allowlist refuses it', async () => {
       const service = makeService();

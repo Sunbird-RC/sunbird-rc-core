@@ -18,6 +18,7 @@ import { PexService } from './pex.service';
 import { resolveJsonPath } from './jsonpath.util';
 import { loadConfig } from '../config/configuration';
 import * as jose from 'jose';
+import * as bs58 from 'bs58';
 import { buildSessionTranscript, verifyMdocPresentation } from './mdoc-presentation.util';
 import {
   resolveSelfContainedDidToJwk,
@@ -786,6 +787,20 @@ export class Oid4vpService {
       RsaSignature2018: 'RS256',
       EcdsaSecp256k1Signature2019: 'ES256K',
     };
+    // DataIntegrityProof names its algorithm in `cryptosuite`. ecdsa-rdfc-2019 covers P-256 and P-384; the curve
+    // shows in the signature length (r||s: 64 or 96 bytes).
+    const ecdsaAlg = (proofValue: unknown): string => {
+      try {
+        const length = typeof proofValue === 'string' && proofValue.startsWith('z') ? bs58.decode(proofValue.slice(1)).length : 0;
+        return ({ 64: 'ES256', 96: 'ES384' } as Record<number, string>)[length] ?? 'ecdsa-rdfc-2019';
+      } catch {
+        return 'ecdsa-rdfc-2019';
+      }
+    };
+    const CRYPTOSUITE_ALG: Record<string, (p: any) => string> = {
+      'eddsa-rdfc-2022': () => 'EdDSA',
+      'ecdsa-rdfc-2019': (p) => ecdsaAlg(p.proofValue),
+    };
     return proofs.map((p: any) => {
       if (p?.type === 'JsonWebSignature2020' && typeof p.jws === 'string') {
         try {
@@ -795,6 +810,7 @@ export class Oid4vpService {
           // fall through: reported as the suite name, which no allowlist approves
         }
       }
+      if (p?.type === 'DataIntegrityProof') return CRYPTOSUITE_ALG[p.cryptosuite]?.(p) ?? String(p.cryptosuite ?? 'DataIntegrityProof');
       return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
     });
   }
