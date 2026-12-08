@@ -152,6 +152,7 @@ describe('TokenService', () => {
         grant_types_supported: ['urn:ietf:params:oauth:grant-type:pre-authorized_code'],
         response_types_supported: ['token'],
         token_endpoint_auth_methods_supported: ['none'],
+        'pre-authorized_grant_anonymous_access_supported': true,
       });
     });
   });

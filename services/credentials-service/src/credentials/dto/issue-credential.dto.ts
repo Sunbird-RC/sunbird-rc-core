@@ -2,7 +2,10 @@ import { W3CCredential } from 'vc.types';
 
 // Supported wire formats for an issued credential.
 // Absent format = 'ldp_vc' = today's behaviour, byte-for-byte.
-export type CredentialFormat = 'ldp_vc' | 'jwt_vc_json' | 'vc+sd-jwt' | 'mso_mdoc';
+// `dc+sd-jwt` is the OpenID4VCI 1.0 name for SD-JWT VC; `vc+sd-jwt` is the draft-13
+// name. Both sign the same credential and differ only in the JWT `typ` header and
+// the envelope media type, which echo whichever the caller asked for.
+export type CredentialFormat = 'ldp_vc' | 'jwt_vc_json' | 'vc+sd-jwt' | 'dc+sd-jwt' | 'mso_mdoc';
 
 export class IssueCredentialDTO {
   credential: W3CCredential;

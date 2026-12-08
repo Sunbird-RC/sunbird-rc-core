@@ -56,10 +56,10 @@ export class TokenService implements OnModuleInit {
     if (!this.keycloakJwks) {
       let url = this.config.keycloak.jwksUri;
       if (!url) {
-        const res = await fetch(`${this.keycloakIssuer}/.well-known/openid-configuration`);
-        if (!res.ok) throw new Error(`OIDC discovery at ${this.keycloakIssuer} failed: HTTP ${res.status}`);
-        url = (await res.json())?.jwks_uri;
-        if (typeof url !== 'string' || !url) throw new Error(`OIDC discovery at ${this.keycloakIssuer} has no jwks_uri`);
+        url = (await this.discovery())?.jwks_uri;
+        if (typeof url !== 'string' || !url) {
+          throw new Error(`OIDC discovery at ${this.config.keycloak.discoveryIssuer} has no jwks_uri`);
+        }
       }
       this.keycloakJwks = jose.createRemoteJWKSet(new URL(url));
       this.logger.log(`OIDC provider keys: ${url}`);
@@ -67,7 +67,21 @@ export class TokenService implements OnModuleInit {
     return this.keycloakJwks;
   }
 
+  /**
+   * The provider's discovery document, read at the address this service can reach
+   * and bounded by a timeout so an unreachable provider cannot hang a caller.
+   */
+  private async discovery(): Promise<Record<string, any>> {
+    const base = this.config.keycloak.discoveryIssuer;
+    const res = await fetch(`${base}/.well-known/openid-configuration`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`OIDC discovery at ${base} failed: HTTP ${res.status}`);
+    return res.json();
+  }
+
   async onModuleInit() {
+    void this.warnAboutProvider();
     this.issuerDid = this.config.issuerDid;
     if (!this.issuerDid) {
       // Dev convenience: auto-provision an issuer DID on first boot.
@@ -87,6 +101,36 @@ export class TokenService implements OnModuleInit {
 
   getIssuerDid(): string {
     return this.issuerDid;
+  }
+
+  /**
+   * Startup warnings for the external OIDC provider. Never throws and is not
+   * awaited, so a slow or unreachable provider cannot hold up or fail startup.
+   *
+   * PKCE itself is enforced by the provider, not by this service, so this can only
+   * warn: a provider that lists `plain` alongside `S256` still passes, and whether
+   * a given wallet client REQUIRES S256 is that client's setting at the provider.
+   */
+  private async warnAboutProvider(): Promise<void> {
+    const oidc = this.config.keycloak;
+    if (!oidc.enabled) return;
+    if (!oidc.audience) {
+      this.logger.warn(
+        'OIDC_AUDIENCE is not set: access tokens issued by the provider for ANY application are ' +
+          "accepted. Set it to this issuer's identifier and have the provider add it to the token's aud.",
+      );
+    }
+    try {
+      const methods = (await this.discovery())?.code_challenge_methods_supported;
+      if (!Array.isArray(methods) || !methods.includes('S256')) {
+        this.logger.error(
+          `OIDC provider ${oidc.issuer} does not advertise code_challenge_methods_supported with S256: ` +
+            'authorization_code + PKCE S256 cannot work. Use a provider that supports it.',
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(`Could not check PKCE support at ${oidc.issuer}: ${err?.message ?? err}`);
+    }
   }
 
   // Mints a short-lived access token bound to an offer session.
@@ -239,6 +283,9 @@ export class TokenService implements OnModuleInit {
       grant_types_supported: ['urn:ietf:params:oauth:grant-type:pre-authorized_code'],
       response_types_supported: ['token'],
       token_endpoint_auth_methods_supported: ['none'],
+      // Tells a wallet it may redeem a pre-authorized code here with no client
+      // authentication (OpenID4VCI 1.0, authorization server metadata).
+      'pre-authorized_grant_anonymous_access_supported': true,
     };
   }
 
