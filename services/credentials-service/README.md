@@ -302,7 +302,7 @@ Run the migrations (`prisma migrate deploy`). Nothing else is required.
 
 ## Configuration
 
-Environment variables:
+Environment variables. `DATABASE_URL`, `IDENTITY_BASE_URL` and `SCHEMA_BASE_URL` are required; every other variable has the default shown, so none of the status variables needs to be set unless you want to change it:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -330,7 +330,7 @@ Environment variables:
 
 `ENABLE_AUTH` and `JWKS_URI` appear in the compose files but this service does not read them. See [Limitations](#limitations).
 
-The repository's root `docker-compose.yml` passes only `STATUS_LIST_ENABLED`, `STATUS_LIST_TTL` and `CREDENTIAL_SERVICE_PUBLIC_URL` to the service. Any other variable above must be added to its `environment:` block to take effect.
+In the Docker deployment, set variables in the root `.env` (copied from `.env.example`, which does not list the status variables). The root `docker-compose.yml` passes only `STATUS_LIST_ENABLED`, `STATUS_LIST_TTL` and `CREDENTIAL_SERVICE_PUBLIC_URL` to the service; any other variable above must be added to its `environment:` block to take effect. To turn status lists on, set `STATUS_LIST_ENABLED=true` and `CREDENTIAL_SERVICE_PUBLIC_URL`.
 
 ## Running locally
 
