@@ -2,14 +2,15 @@ import { BadRequestException, NotFoundException, InternalServerErrorException, L
 import * as jose from 'jose';
 import { JwtSignerService } from './jwt.service';
 import { PrismaService } from '../utils/prisma.service';
-import { VaultService } from '../utils/vault.service';
+import { createInMemoryPrismaMock } from '../utils/test-infra.util';
+import { createTestSigning } from '../keys/testing/test-signing.util';
 import { DidService } from '../did/did.service';
 
 describe('JwtSignerService', () => {
   const signerDID = 'did:rcw:signer-1';
 
   let prisma: { identity: { findUnique: jest.Mock; update: jest.Mock; findMany: jest.Mock } };
-  let vault: { readPvtKey: jest.Mock; mergePvtKey: jest.Mock };
+  let t: ReturnType<typeof createTestSigning>;
   let didService: { resolveDID: jest.Mock };
   let service: JwtSignerService;
 
@@ -22,16 +23,18 @@ describe('JwtSignerService', () => {
 
   beforeEach(() => {
     prisma = { identity: { findUnique: jest.fn(), update: jest.fn(), findMany: jest.fn() } };
-    vault = { readPvtKey: jest.fn(), mergePvtKey: jest.fn() };
+    t = createTestSigning(createInMemoryPrismaMock());
     didService = { resolveDID: jest.fn() };
     service = new JwtSignerService(
       prisma as unknown as PrismaService,
-      vault as unknown as VaultService,
       didService as unknown as DidService,
+      t.signing,
+      t.registry,
     );
   });
 
   afterEach(() => {
+    delete process.env.ENFORCE_KEY_AUTHORITY;
     jest.restoreAllMocks();
   });
 
@@ -42,7 +45,6 @@ describe('JwtSignerService', () => {
       issuerDoc = JSON.parse(data.didDoc);
       return {};
     });
-    vault.mergePvtKey.mockResolvedValue({});
     const jwt = await service.signJwt(signerDID, payload);
     didService.resolveDID.mockResolvedValue(issuerDoc);
     return { jwt, issuerDoc, kid: `${signerDID}#jwt-key-1` };
@@ -55,7 +57,6 @@ describe('JwtSignerService', () => {
       issuerDoc = JSON.parse(data.didDoc);
       return {};
     });
-    vault.mergePvtKey.mockResolvedValue({});
     const sdJwt = await service.signSdJwt(signerDID, payload, disclosable);
     didService.resolveDID.mockResolvedValue(issuerDoc);
     return { sdJwt, issuerDoc };
@@ -66,21 +67,18 @@ describe('JwtSignerService', () => {
   });
 
   describe('ensureES256Key', () => {
-    it('returns the existing kid and Vault key when a P-256 verification method already exists', async () => {
+    it('returns the active P-256 key without creating a new one', async () => {
       const existingVmId = `${signerDID}#jwt-key-1`;
+      await t.signing.createKey({ keyId: existingVmId, did: signerDID, algorithm: 'P-256' });
       prisma.identity.findUnique.mockResolvedValue({
         id: signerDID,
-        didDoc: JSON.stringify(
-          baseDidDoc([{ id: existingVmId, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256' } }]),
-        ),
+        didDoc: JSON.stringify(baseDidDoc([{ id: existingVmId, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256' } }])),
       });
-      const privateJwk = { kty: 'EC', crv: 'P-256', d: 'secret' };
-      vault.readPvtKey.mockResolvedValue({ [existingVmId]: { privateKeyJwk: privateJwk } });
+      const createSpy = jest.spyOn(t.provider, 'createKey');
 
-      const result = await service.ensureES256Key(signerDID);
-
-      expect(result).toEqual({ kid: existingVmId, privateJwk });
-      expect(vault.mergePvtKey).not.toHaveBeenCalled();
+      expect(await service.ensureES256Key(signerDID)).toEqual({ kid: existingVmId });
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(prisma.identity.update).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when the DID does not exist', async () => {
@@ -93,62 +91,88 @@ describe('JwtSignerService', () => {
       await expect(service.ensureES256Key(signerDID)).rejects.toThrow(InternalServerErrorException);
     });
 
-    it('throws when an existing verification method has no matching Vault key', async () => {
-      const existingVmId = `${signerDID}#jwt-key-1`;
+    it('refuses to silently replace an unmigrated legacy P-256 key', async () => {
       prisma.identity.findUnique.mockResolvedValue({
         id: signerDID,
-        didDoc: JSON.stringify(baseDidDoc([{ id: existingVmId, publicKeyJwk: { crv: 'P-256' } }])),
+        didDoc: JSON.stringify(baseDidDoc([{ id: `${signerDID}#jwt-key-1`, publicKeyJwk: { crv: 'P-256' } }])),
       });
-      vault.readPvtKey.mockResolvedValue({});
-      await expect(service.ensureES256Key(signerDID)).rejects.toThrow(InternalServerErrorException);
+      await expect(service.ensureES256Key(signerDID)).rejects.toThrow('not in the key registry');
+      expect(prisma.identity.update).not.toHaveBeenCalled();
     });
 
     it('refuses to add a key to a DID without verification methods', async () => {
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify({ id: signerDID }) });
       await expect(service.ensureES256Key(signerDID)).rejects.toThrow(BadRequestException);
       expect(prisma.identity.update).not.toHaveBeenCalled();
-      expect(vault.mergePvtKey).not.toHaveBeenCalled();
+      expect(await t.registry.listByDid(signerDID)).toHaveLength(0);
     });
 
-    it('creates and persists a new ES256 key when none exists', async () => {
+    it('creates the key in the provider and publishes only its public half', async () => {
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
       prisma.identity.update.mockResolvedValue({});
-      vault.mergePvtKey.mockResolvedValue({});
 
       const result = await service.ensureES256Key(signerDID);
 
-      expect(result.kid).toBe(`${signerDID}#jwt-key-1`);
-      expect(result.privateJwk).toBeDefined();
-
-      const updateArg = prisma.identity.update.mock.calls[0][0];
-      expect(updateArg.where).toEqual({ id: signerDID });
-      const updatedDoc = JSON.parse(updateArg.data.didDoc);
+      expect(result).toEqual({ kid: `${signerDID}#jwt-key-1` });
+      const updatedDoc = JSON.parse(prisma.identity.update.mock.calls[0][0].data.didDoc);
       expect(updatedDoc.verificationMethod).toHaveLength(2);
-      expect(updatedDoc.verificationMethod[1]).toMatchObject({
-        id: result.kid,
-        type: 'JsonWebKey2020',
-        controller: signerDID,
-      });
+      expect(updatedDoc.verificationMethod[1]).toMatchObject({ id: result.kid, type: 'JsonWebKey2020', controller: signerDID });
+      expect(updatedDoc.verificationMethod[1].publicKeyJwk).toMatchObject({ kty: 'EC', crv: 'P-256', alg: 'ES256', kid: result.kid });
+      expect(updatedDoc.verificationMethod[1].publicKeyJwk.d).toBeUndefined();
       expect(updatedDoc.assertionMethod).toContain(result.kid);
       expect(updatedDoc.authentication).toContain(result.kid);
-
-      const mergeArgs = vault.mergePvtKey.mock.calls[0];
-      expect(mergeArgs[1]).toBe(signerDID);
-      expect(mergeArgs[0][result.kid].privateKeyJwk).toEqual(result.privateJwk);
+      expect(await t.registry.findById(result.kid)).toMatchObject({ algorithm: 'P-256', status: 'ACTIVE' });
     });
 
-    it('throws when persisting the new key to Prisma fails', async () => {
+    it('drops the key record when the DID document cannot be updated', async () => {
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
       prisma.identity.update.mockRejectedValue(new Error('write failed'));
       await expect(service.ensureES256Key(signerDID)).rejects.toThrow(InternalServerErrorException);
-      expect(vault.mergePvtKey).not.toHaveBeenCalled();
+      expect(await t.registry.findById(`${signerDID}#jwt-key-1`)).toBeNull();
     });
 
-    it('throws when writing the new key to Vault fails', async () => {
+    it('two concurrent first-time requests get the same key and the DID document is updated once', async () => {
       prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
       prisma.identity.update.mockResolvedValue({});
-      vault.mergePvtKey.mockRejectedValue(new Error('vault down'));
-      await expect(service.ensureES256Key(signerDID)).rejects.toThrow(InternalServerErrorException);
+      const [a, b] = await Promise.all([service.ensureES256Key(signerDID), service.ensureES256Key(signerDID)]);
+      expect(a).toEqual({ kid: `${signerDID}#jwt-key-1` });
+      expect(b).toEqual(a);
+      expect(prisma.identity.update).toHaveBeenCalledTimes(1);
+      expect((await t.registry.listByDid(signerDID)).filter((k) => k.algorithm === 'P-256')).toHaveLength(1);
+    });
+
+    it('uses the DID\'s own P-256 #key-0 (JsonWebKey2020 DID) instead of creating #jwt-key-1', async () => {
+      await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'P-256' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      const createSpy = jest.spyOn(t.provider, 'createKey');
+      expect(await service.ensureES256Key(signerDID)).toEqual({ kid: `${signerDID}#key-0` });
+      expect(createSpy).not.toHaveBeenCalled();
+    });
+
+    it('gives the new key the authority of the DID\'s existing keys', async () => {
+      await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519', authority: 'moe' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      prisma.identity.update.mockResolvedValue({});
+      const { kid } = await service.ensureES256Key(signerDID, { authority: 'moe' });
+      expect((await t.registry.findById(kid)).authority).toBe('moe');
+    });
+
+    it('refuses a caller from another authority before adding a key to the DID', async () => {
+      process.env.ENFORCE_KEY_AUTHORITY = 'true';
+      await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519', authority: 'moe' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      const createSpy = jest.spyOn(t.provider, 'createKey');
+      await expect(service.ensureES256Key(signerDID, { authority: 'agri' })).rejects.toThrow('not authorised');
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(prisma.identity.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps the JWT key without an authority when the DID\'s keys have none', async () => {
+      await t.signing.createKey({ keyId: `${signerDID}#key-0`, did: signerDID, algorithm: 'Ed25519' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      prisma.identity.update.mockResolvedValue({});
+      const { kid } = await service.ensureES256Key(signerDID, { authority: 'agri' });
+      expect((await t.registry.findById(kid)).authority).toBeNull();
     });
   });
 
@@ -163,6 +187,17 @@ describe('JwtSignerService', () => {
       didService.resolveDID.mockResolvedValue(issuerDoc);
       const result = await service.verifyJwt(jwt);
       expect(result).toEqual({ verified: true, payload: { sub: 'holder-1', claim: 'value' } });
+    });
+
+    it('signs through the key provider and refuses callers from another authority', async () => {
+      process.env.ENFORCE_KEY_AUTHORITY = 'true';
+      await t.signing.createKey({ keyId: `${signerDID}#jwt-key-1`, did: signerDID, algorithm: 'P-256', authority: 'moe' });
+      prisma.identity.findUnique.mockResolvedValue({ id: signerDID, didDoc: JSON.stringify(baseDidDoc()) });
+      const signSpy = jest.spyOn(t.provider, 'sign');
+      await expect(service.signJwt(signerDID, { a: 1 }, {}, { authority: 'agri' })).rejects.toThrow('not authorised');
+      expect(signSpy).not.toHaveBeenCalled();
+      await expect(service.signJwt(signerDID, { a: 1 }, {}, { authority: 'moe' })).resolves.toMatch(/^ey/);
+      expect(signSpy).toHaveBeenCalledTimes(1);
     });
 
     it('propagates ensureES256Key errors', async () => {
@@ -428,6 +463,39 @@ describe('JwtSignerService', () => {
 
       const result = await service.getJwks();
       expect(result.keys).toEqual([{ ...goodVm.publicKeyJwk, kid: goodVm.id }]);
+    });
+
+    it("includes a P-256 issuer's active #key-0, which signs its JWTs (e.g. on Azure Key Vault)", async () => {
+      const keyVm = { id: `${signerDID}#key-0`, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x4', y: 'y4' } };
+      await t.registry.register({ id: keyVm.id, did: signerDID, provider: 'in-memory', keyRef: 'ref-key-0', algorithm: 'P-256' });
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([keyVm])) }]);
+      expect((await service.getJwks()).keys).toEqual([{ ...keyVm.publicKeyJwk, kid: keyVm.id }]);
+    });
+
+    it('leaves out a revoked #key-0', async () => {
+      const keyVm = { id: `${signerDID}#key-0`, type: 'JsonWebKey2020', publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x5', y: 'y5' } };
+      await t.registry.register({ id: keyVm.id, did: signerDID, provider: 'in-memory', keyRef: 'ref-key-0', algorithm: 'P-256' });
+      await t.registry.setStatus(keyVm.id, 'REVOKED');
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([keyVm])) }]);
+      expect((await service.getJwks()).keys).toEqual([]);
+    });
+
+    it('leaves out a revoked JWT key and keeps a retired one', async () => {
+      const revokedVm = { id: `${signerDID}#jwt-key-1`, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x6', y: 'y6' } };
+      const retiredVm = { id: `${signerDID}#jwt-key-2`, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x7', y: 'y7' } };
+      for (const vm of [revokedVm, retiredVm]) {
+        await t.registry.register({ id: vm.id, did: signerDID, provider: 'in-memory', keyRef: `ref-${vm.id}`, algorithm: 'P-256' });
+      }
+      await t.registry.setStatus(revokedVm.id, 'REVOKED');
+      await t.registry.setStatus(retiredVm.id, 'RETIRED');
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([revokedVm, retiredVm])) }]);
+      expect((await service.getJwks()).keys).toEqual([{ ...retiredVm.publicKeyJwk, kid: retiredVm.id }]);
+    });
+
+    it('keeps every JWT key (#jwt-key-N) in the JWKS', async () => {
+      const extra = { id: `${signerDID}#jwt-key-2`, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'x3', y: 'y3' } };
+      prisma.identity.findMany.mockResolvedValue([{ id: signerDID, didDoc: JSON.stringify(baseDidDoc([extra])) }]);
+      expect((await service.getJwks()).keys).toEqual([{ ...extra.publicKeyJwk, kid: extra.id }]);
     });
 
     it('defaults kid to the verification method id when publicKeyJwk.kid is absent', async () => {

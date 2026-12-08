@@ -147,16 +147,29 @@ if [[ -f "$KEYS_FILE" ]]; then
     fi
 fi
 
-# ── 6. Enable KV secrets engine (first run only) ───────────────────────────────
+# ── 6. Enable the Transit secrets engine (first run only) ──────────────────────
+# identity-service creates and uses signing keys inside Vault Transit; keys never leave Vault.
+# Installations upgraded from v2.1.x keep their existing kv/ data (legacy keys); this script never deletes it.
+# With KEY_PROVIDER=vault-kv (the default), keys are kept in KV instead, and the KV engine is enabled below.
 CURRENT_TOKEN=$(grep "^VAULT_TOKEN=" "$ENV_FILE" | cut -d= -f2- | tr -dc '[:print:]')
 [[ -z "$CURRENT_TOKEN" ]] && error "VAULT_TOKEN is empty in $ENV_FILE. Cannot continue."
 
 SECRETS=$($COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets list 2>&1 || true)
-if echo "$SECRETS" | grep -q "^kv/"; then
-    info "KV secrets engine already enabled at kv/."
+if echo "$SECRETS" | grep -q "^transit/"; then
+    info "Transit secrets engine already enabled at transit/."
 else
-    info "Enabling kv-v2 secrets engine at path 'kv'..."
-    $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable -path=kv kv-v2
+    info "Enabling transit secrets engine at path 'transit'..."
+    $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable transit
+fi
+
+KEY_PROVIDER_SETTING="${KEY_PROVIDER:-$(grep "^KEY_PROVIDER=" "$ENV_FILE" | cut -d= -f2- | cut -d'#' -f1 | tr -d '[:space:]')}"
+if [[ "${KEY_PROVIDER_SETTING:-vault-kv}" == "vault-kv" ]]; then
+    if echo "$SECRETS" | grep -q "^kv/"; then
+        info "KV secrets engine already enabled at kv/."
+    else
+        info "Enabling kv-v2 secrets engine at path 'kv'..."
+        $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable -path=kv kv-v2
+    fi
 fi
 
 # ── 7. Create dedicated databases for V2 Node.js services ─────────────────────

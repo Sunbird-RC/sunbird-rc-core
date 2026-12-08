@@ -54,13 +54,17 @@ services:
       # make compose-init will call setup_vault.sh
       VAULT_TOKEN: ""
       VAULT_BASE_URL: "http://vault-test:8200/v1"
-      VAULT_ROOT_PATH: "http://vault-test:8200/v1/kv"
       VAULT_TIMEOUT: 5000
       VAULT_PROXY: 'false'
       SIGNING_ALGORITHM: "Ed25519Signature2020"
       JWKS_URI: ""
       ENABLE_AUTH: "false"
       WEB_DID_BASE_URL: "https://example.com/identity"
+      KEY_PROVIDER: "vault-transit"
+      VAULT_TRANSIT_MOUNT: "transit"
+      REQUIRED_KEY_ALGORITHMS: "Ed25519,P-256"
+      ENFORCE_KEY_AUTHORITY: "true"
+      AUTHORITY_CLAIM: "authority"
     networks:
       test:
     healthcheck:
