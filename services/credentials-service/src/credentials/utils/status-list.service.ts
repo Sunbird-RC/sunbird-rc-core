@@ -106,7 +106,7 @@ export class StatusListService {
   private rotateList(issuer: string, purpose: StatusPurpose, observedListId?: string): Promise<void> {
     const key = `${issuer}|${purpose}`;
     const inflight = this.rotating.get(key);
-    if (inflight) return inflight;
+    if (inflight !== undefined) return inflight;
     const p = this.doRotateList(issuer, purpose, observedListId).finally(() => this.rotating.delete(key));
     this.rotating.set(key, p);
     return p;

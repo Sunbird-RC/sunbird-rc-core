@@ -1,4 +1,8 @@
-const trimSlash = (s: string) => s.replace(/\/+$/, '');
+const trimSlash = (s: string) => {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === '/') end--;
+  return s.slice(0, end);
+};
 
 export function publicServiceUrl(): string {
   return trimSlash(

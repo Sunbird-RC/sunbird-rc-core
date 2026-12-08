@@ -318,6 +318,14 @@ describe('CredentialsService signature libraries', () => {
     expect((service as any).map.vc).toBeDefined();
   });
 
+  it('starts loading when the module starts, without waiting for the first request', async () => {
+    const { service } = build();
+    expect((service as any).librariesLoading).toBeNull();
+    service.onModuleInit();
+    expect((service as any).librariesLoading).not.toBeNull();
+    await service.init();
+  });
+
   it('a failed load is not remembered, the next call tries again', async () => {
     const { service } = build();
     await service.init();

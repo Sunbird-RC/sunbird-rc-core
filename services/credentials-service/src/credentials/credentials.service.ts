@@ -6,6 +6,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { PrismaClient, VCStatus, VerifiableCredentials } from '@prisma/client';
 import { GetCredentialsBySubjectOrIssuer } from './dto/getCredentialsBySubjectOrIssuer.dto';
@@ -44,7 +45,7 @@ export const STATUS_HISTORY_ORDER = [{ createdAt: 'asc' as const }, { seq: 'asc'
 
 
 @Injectable()
-export class CredentialsService {
+export class CredentialsService implements OnModuleInit {
   map = {
     Ed25519VerificationKey2020: null,
     JsonWebKey2020: null,
@@ -77,8 +78,10 @@ export class CredentialsService {
     private readonly schemaUtilsService: SchemaUtilsSerivce,
     private readonly credentialFormatService: CredentialFormatService,
     private readonly statusListService: StatusListService
-  ) {
-    this.init().catch(() => undefined);
+  ) {}
+
+  onModuleInit() {
+    void this.init().catch(() => undefined);
   }
 
   private librariesLoading: Promise<void> | null = null;
@@ -566,8 +569,8 @@ export class CredentialsService {
         return notChecked('UNSUPPORTED_TYPE');
       }
       ref = legacy || !entry?.statusListCredential ? entry?.revocationListCredential : entry.statusListCredential;
-      index = parseInt(legacy || entry?.statusListIndex == null ? entry?.revocationListIndex : entry.statusListIndex, 10);
-      if (typeof ref !== 'string' || !ref || isNaN(index)) return notChecked('MALFORMED_VALUE_ERROR');
+      index = Number.parseInt(legacy || entry?.statusListIndex == null ? entry?.revocationListIndex : entry.statusListIndex, 10);
+      if (typeof ref !== 'string' || !ref || Number.isNaN(index)) return notChecked('MALFORMED_VALUE_ERROR');
       listId = this.statusListService.localListId(ref);
     }
     if (!listId) return notChecked('REMOTE_LIST_NOT_SUPPORTED');
@@ -590,9 +593,9 @@ export class CredentialsService {
     const now = Date.now();
     const skew = this.clockSkewMs();
     const from = Date.parse(signed.validFrom ?? signed.issuanceDate);
-    if (!isNaN(from) && from > now + skew) return FAIL;
+    if (!Number.isNaN(from) && from > now + skew) return FAIL;
     const until = Date.parse(signed.validUntil ?? signed.expirationDate);
-    if (!isNaN(until) && until < now - skew) return FAIL;
+    if (!Number.isNaN(until) && until < now - skew) return FAIL;
 
     const key = createHash('sha256').update(JSON.stringify(signed)).digest('hex');
     const seen = this.verifiedLists.get(key);
@@ -608,7 +611,7 @@ export class CredentialsService {
   private validFromCheck(value: string | number | undefined): 'OK' | 'NOK' {
     if (value === undefined || value === null || value === '') return 'OK';
     const t = typeof value === 'number' ? value : Date.parse(value);
-    if (isNaN(t)) return 'OK';
+    if (Number.isNaN(t)) return 'OK';
     return t > Date.now() + this.clockSkewMs() ? 'NOK' : 'OK';
   }
 
