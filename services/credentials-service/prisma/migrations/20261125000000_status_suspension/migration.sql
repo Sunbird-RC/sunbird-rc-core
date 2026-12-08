@@ -1,8 +1,6 @@
--- C2: suspension and reinstatement.
--- A credential can now be SUSPENDED (reversible). Its suspension bit lives in a
--- separate list (statusPurpose "suspension"), so reinstating can never touch a
--- revocation bit. Existing rows keep NULL suspension columns: they were issued
--- without a suspension entry and cannot be suspended.
+-- A credential can be SUSPENDED (reversible). Its bit lives in a separate list, so
+-- reinstating never touches a revocation bit. Existing rows keep NULL suspension
+-- columns and cannot be suspended.
 
 ALTER TYPE "VCStatus" ADD VALUE 'SUSPENDED';
 
