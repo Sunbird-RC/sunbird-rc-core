@@ -19,12 +19,7 @@ identity-service signs credentials with issuer keys held by a key provider. The 
 
 ## 2. Vault KV (default)
 
-Uses the Vault settings v2.1 already has (`VAULT_BASE_URL`, `VAULT_TOKEN`). Nothing to add.
-
-| Optional setting | Default | Set it when |
-|---|---|---|
-| `VAULT_KV_MOUNT` | v2.1's `VAULT_ROOT_PATH`, else `kv` | Your keys are under another KV mount |
-| `VAULT_KV_PATH` | `rcw/identity/private_keys` | You moved v2.1's keys elsewhere |
+Uses the Vault settings v2.1 already has (`VAULT_BASE_URL`, `VAULT_TOKEN`, `VAULT_ROOT_PATH`, `VAULT_TIMEOUT`, `VAULT_PROXY`), unchanged. Nothing to add.
 
 identity-service reads private keys from KV to sign, as v2.1 did, and logs a warning at startup saying so. Use section 3 or 4 to keep keys inside a KMS.
 

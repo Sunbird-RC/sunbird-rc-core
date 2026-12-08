@@ -24,10 +24,10 @@ export function requiredAlgorithms(env: NodeJS.ProcessEnv = process.env): KeyAlg
   return list as KeyAlgorithm[];
 }
 
-// VAULT_KV_MOUNT, else v2.1's VAULT_ROOT_PATH: a mount name ('kv') or a URL ending in one ('http://vault:8200/v1/kv').
+// The KV mount, from VAULT_ROOT_PATH as in v2.1: a mount name ('kv') or a URL ending in one ('http://vault:8200/v1/kv').
+// Unset, v2.1's Vault client used 'secret'.
 export function kvMount(env: NodeJS.ProcessEnv): string {
-  const legacy = (env.VAULT_ROOT_PATH || '').trim().replace(/^https?:\/\/[^/]+\/v1\//, '').replace(/^\/+|\/+$/g, '');
-  return env.VAULT_KV_MOUNT?.trim() || legacy || 'kv';
+  return (env.VAULT_ROOT_PATH || '').trim().replace(/^https?:\/\/[^/]+\/v1\//, '').replace(/^\/+|\/+$/g, '') || 'secret';
 }
 
 export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): Promise<KeyProvider> {
@@ -53,7 +53,6 @@ export async function createKeyProvider(env: NodeJS.ProcessEnv = process.env): P
         baseUrl: required(env, 'VAULT_BASE_URL'),
         token: required(env, 'VAULT_TOKEN'),
         mount: kvMount(env),
-        path: env.VAULT_KV_PATH || 'rcw/identity/private_keys',
         proxy: env.VAULT_PROXY === 'true',
         timeoutMs: Number(env.VAULT_TIMEOUT) || 5000,
       }));

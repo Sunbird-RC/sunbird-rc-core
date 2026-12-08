@@ -18,13 +18,13 @@ describe('key provider factory', () => {
     const p = await createKeyProvider({ VAULT_BASE_URL: 'http://vault:8200/v1', VAULT_TOKEN: 't' } as any);
     expect(p.name).toBe('vault-kv');
   });
-  it('reads the KV mount from VAULT_KV_MOUNT, else v2.1\'s VAULT_ROOT_PATH (name or URL), else kv', () => {
-    expect(kvMount({} as any)).toBe('kv');
+  it('reads the KV mount from VAULT_ROOT_PATH (name or URL), else secret, as v2.1', () => {
+    expect(kvMount({} as any)).toBe('secret');
+    expect(kvMount({ VAULT_ROOT_PATH: 'kv' } as any)).toBe('kv');
     expect(kvMount({ VAULT_ROOT_PATH: 'secret' } as any)).toBe('secret');
     expect(kvMount({ VAULT_ROOT_PATH: 'http://vault:8200/v1/kv-rc' } as any)).toBe('kv-rc');
     expect(kvMount({ VAULT_ROOT_PATH: 'https://vault.example.com/v1/team/kv/' } as any)).toBe('team/kv');
-    expect(kvMount({ VAULT_ROOT_PATH: 'secret', VAULT_KV_MOUNT: 'kv2' } as any)).toBe('kv2');
-    expect(kvMount({ VAULT_ROOT_PATH: '', VAULT_KV_MOUNT: '' } as any)).toBe('kv');
+    expect(kvMount({ VAULT_ROOT_PATH: '' } as any)).toBe('secret');
   });
   it('uses HTTP(S)_PROXY for Vault only with VAULT_PROXY=true, as v2.1', async () => {
     const base = { VAULT_BASE_URL: 'http://vault:8200/v1', VAULT_TOKEN: 't' };

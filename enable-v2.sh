@@ -72,6 +72,7 @@ patch_env "VAULT_ADDR"                  "http://vault:8200"
 patch_env "VAULT_API_ADDR"              "http://vault:8200"
 patch_env "VAULT_ADDRESS"               "http://vault:8200"
 patch_env "VAULT_BASE_URL"              "http://vault:8200/v1/"
+patch_env "VAULT_ROOT_PATH"             "kv"
 patch_env "VAULT_TIMEOUT"               "5000"
 patch_env "VAULT_PROXY"                 "false"
 patch_env "IDENTITY_BASE_URL"           "http://identity:3332"
@@ -163,13 +164,11 @@ fi
 
 KEY_PROVIDER_SETTING="${KEY_PROVIDER:-$(grep "^KEY_PROVIDER=" "$ENV_FILE" | cut -d= -f2- | cut -d'#' -f1 | tr -d '[:space:]')}"
 if [[ "${KEY_PROVIDER_SETTING:-vault-kv}" == "vault-kv" ]]; then
-    KV_MOUNT="${VAULT_KV_MOUNT:-$(grep "^VAULT_KV_MOUNT=" "$ENV_FILE" | cut -d= -f2- | cut -d'#' -f1 | tr -d '[:space:]')}"
-    KV_MOUNT="${KV_MOUNT:-kv}"
-    if echo "$SECRETS" | grep -q "^${KV_MOUNT}/"; then
-        info "KV secrets engine already enabled at ${KV_MOUNT}/."
+    if echo "$SECRETS" | grep -q "^kv/"; then
+        info "KV secrets engine already enabled at kv/."
     else
-        info "enabling KV v2 secrets engine at path '${KV_MOUNT}'..."
-        $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable -path="$KV_MOUNT" kv-v2
+        info "Enabling kv-v2 secrets engine at path 'kv'..."
+        $COMPOSE exec -T -e VAULT_TOKEN="$CURRENT_TOKEN" vault vault secrets enable -path=kv kv-v2
     fi
 fi
 
