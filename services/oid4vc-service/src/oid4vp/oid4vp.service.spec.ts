@@ -946,7 +946,7 @@ describe('Oid4vpService — submitResponse', () => {
     it('reports the algorithm named by a Data Integrity cryptosuite', async () => {
       const service = makeService();
       const { state, key } = await pexTxn();
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
       pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
 
       await submit(service, state, injiVp({ type: 'DataIntegrityProof', cryptosuite: 'eddsa-rdfc-2022', proofValue: 'z...' }));
@@ -959,7 +959,7 @@ describe('Oid4vpService — submitResponse', () => {
       async (bytes: number, algs: string[]) => {
         const service = makeService();
         const { state, key } = await pexTxn();
-        credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
+        credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', status: 'OK', statusAccepted: true }] });
         pex.evaluate.mockReturnValue({ satisfied: true, matched: { d1: {} } });
 
         const proofValue = `z${bs58.encode(Buffer.alloc(bytes, 1))}`;
