@@ -308,8 +308,8 @@ describe('CredentialsService.issueCredential', () => {
 
     describe('suspension entry', () => {
       afterEach(() => delete process.env.STATUS_SUSPENSION_ENABLED);
-      const setup = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) => {
-        const b = build(env);
+      const setup = (env: Record<string, string> = {}) => {
+        const b = build({ STATUS_LIST_ENABLED: 'true', STATUS_LIST_CREDENTIAL_VERSION: '2.0', ...env });
         b.statusList.allocateIndex
           .mockResolvedValueOnce({ statusListCredential: 'rev-list', index: 11 })
           .mockResolvedValueOnce({ statusListCredential: 'sus-list', index: 22 });
