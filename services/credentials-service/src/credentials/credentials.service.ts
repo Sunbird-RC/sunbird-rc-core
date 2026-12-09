@@ -509,7 +509,11 @@ export class CredentialsService implements OnModuleInit {
     noMechanismReason = 'NO_STATUS_ENTRY',
     credentialIssuer?: string
   ) {
-    const entries = [].concat(credentialStatus ?? []);
+    // With the status lists off they are not read: a stored credential is decided by its stored state
+    const storedStateDecides =
+      !this.statusListEnabled &&
+      (dbStatus === VCStatus.ISSUED || dbStatus === VCStatus.SUSPENDED || dbStatus === VCStatus.REVOKED);
+    const entries = storedStateDecides ? [] : [].concat(credentialStatus ?? []);
     let details: StatusDetail[];
     if (entries.length) {
       details = await Promise.all(entries.map((e) => this.checkStatusEntry(e, credentialIssuer)));

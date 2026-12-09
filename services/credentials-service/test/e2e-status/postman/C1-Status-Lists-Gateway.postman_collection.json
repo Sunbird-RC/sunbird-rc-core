@@ -1,0 +1,718 @@
+{
+  "info": {
+    "name": "C1 Status Lists: gateway (nginx)",
+    "description": "Requires `./stack.sh gateway`. Checks what the outside world can and cannot reach through the real nginx location block.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const now = Date.now();",
+          "pm.collectionVariables.set('nowIso', new Date(now).toISOString());",
+          "pm.collectionVariables.set('expiryIso', new Date(now + 365 * 864e5).toISOString());",
+          "pm.collectionVariables.set('futureIso', new Date(now + 3600e3).toISOString());"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "00 Preflight: every real service is up",
+      "item": [
+        {
+          "name": "00.1 identity-service health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('identity-service is healthy, with its database and Vault', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const b = json();",
+                  "  pm.expect(b.status).to.eql('ok');",
+                  "  pm.expect(b.info.db.status).to.eql('up');",
+                  "  pm.expect(b.info.vault.status).to.eql('up');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{identityUrl}}/health"
+          }
+        },
+        {
+          "name": "00.2 credential-schema health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('credential-schema is healthy and can reach identity-service', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const b = json();",
+                  "  pm.expect(b.info.db.status).to.eql('up');",
+                  "  pm.expect(b.info['identity-service'].status).to.eql('up');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{schemaUrl}}/health"
+          }
+        },
+        {
+          "name": "00.3 credentials-service health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('credentials-service is healthy and sees its database, identity-service and credential-schema', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const b = json();",
+                  "  pm.expect(b.info.db.status).to.eql('up');",
+                  "  pm.expect(b.info['identity-service'].status).to.eql('up');",
+                  "  pm.expect(b.info['credential-schema-service'].status).to.eql('up');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health"
+          }
+        }
+      ]
+    },
+    {
+      "name": "01 Setup: issuer, subject, schema",
+      "description": "Creates what every later request needs: an issuer DID, a holder DID and a schema. Stored in collection variables.",
+      "item": [
+        {
+          "name": "01.1 create the issuer DID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('issuer DID created', () => { created(); const id = json()[0].id; pm.expect(id).to.match(/^did:/); set('issuerDid', id); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{identityUrl}}/did/generate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"content\": [\n    {\n      \"alsoKnownAs\": [\n        \"e2e-issuer\"\n      ],\n      \"services\": [\n        {\n          \"id\": \"CredentialsService\",\n          \"type\": \"CredentialDIDService\"\n        }\n      ],\n      \"method\": \"rcw\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "01.2 create the subject (holder) DID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('subject DID created', () => { created(); const id = json()[0].id; pm.expect(id).to.match(/^did:/); set('subjectDid', id); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{identityUrl}}/did/generate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"content\": [\n    {\n      \"alsoKnownAs\": [\n        \"e2e-subject\"\n      ],\n      \"services\": [\n        {\n          \"id\": \"CredentialsService\",\n          \"type\": \"CredentialDIDService\"\n        }\n      ],\n      \"method\": \"rcw\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "01.3 create the credential schema",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('schema created', () => {",
+                  "  created();",
+                  "  const s = json().schema;",
+                  "  pm.expect(s.id).to.be.a('string');",
+                  "  set('schemaId', s.id); set('schemaVersion', s.version);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{schemaUrl}}/credential-schema",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"schema\": {\n    \"type\": \"https://w3c-ccg.github.io/vc-json-schemas/\",\n    \"version\": \"1.0.0\",\n    \"id\": \"{{$guid}}\",\n    \"name\": \"E2E University Degree\",\n    \"author\": \"{{issuerDid}}\",\n    \"authored\": \"{{nowIso}}\",\n    \"schema\": {\n      \"$id\": \"e2e-degree-1.0\",\n      \"$schema\": \"https://json-schema.org/draft/2019-09/schema\",\n      \"description\": \"E2E degree\",\n      \"type\": \"object\",\n      \"properties\": {\n        \"grade\": {\n          \"type\": \"string\"\n        },\n        \"programme\": {\n          \"type\": \"string\"\n        },\n        \"certifyingInstitute\": {\n          \"type\": \"string\"\n        },\n        \"evaluatingInstitute\": {\n          \"type\": \"string\"\n        }\n      },\n      \"required\": [\n        \"grade\",\n        \"programme\",\n        \"certifyingInstitute\",\n        \"evaluatingInstitute\"\n      ],\n      \"additionalProperties\": true\n    }\n  },\n  \"tags\": [\n    \"c1-e2e\"\n  ],\n  \"status\": \"DRAFT\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Arrange: one credential, directly against the service",
+      "item": [
+        {
+          "name": "02.1 issue a credential",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('issued', () => created());",
+                  "const c = json().credential;",
+                  "set('ldpId', c.id); set('listIdEnc', encodeURIComponent(entryListId(entryOf(c.credentialStatus))));",
+                  "set('susListEnc', encodeURIComponent(entryListId(entryOf(c.credentialStatus, 'suspension'))));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/credentials/issue",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"credential\": {\n    \"@context\": [\n      \"https://www.w3.org/ns/credentials/v2\",\n      {\n        \"schema\": \"https://schema.org/\",\n        \"UniversityDegreeCredential\": {\n          \"@id\": \"urn:UniversityDegreeCredential\",\n          \"@context\": {\n            \"@version\": 1.1,\n            \"@protected\": true,\n            \"id\": \"@id\",\n            \"type\": \"@type\",\n            \"grade\": \"schema:grade\",\n            \"programme\": \"schema:programme\",\n            \"certifyingInstitute\": \"schema:certifyingInstitute\",\n            \"evaluatingInstitute\": \"schema:evaluatingInstitute\"\n          }\n        }\n      }\n    ],\n    \"type\": [\n      \"VerifiableCredential\",\n      \"UniversityDegreeCredential\"\n    ],\n    \"issuer\": \"{{issuerDid}}\",\n    \"validFrom\": \"{{nowIso}}\",\n    \"validUntil\": \"{{expiryIso}}\",\n    \"credentialSubject\": {\n      \"id\": \"{{subjectDid}}\",\n      \"type\": \"UniversityDegreeCredential\",\n      \"grade\": \"9.23\",\n      \"programme\": \"B.Tech\",\n      \"certifyingInstitute\": \"IIIT Sonepat\",\n      \"evaluatingInstitute\": \"NIT Kurukshetra\"\n    }\n  },\n  \"credentialSchemaId\": \"{{schemaId}}\",\n  \"credentialSchemaVersion\": \"{{schemaVersion}}\",\n  \"tags\": [\n    \"c1-e2e\"\n  ],\n  \"format\": \"ldp_vc\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Through the gateway",
+      "description": "The same paths as the real nginx.conf location block.",
+      "item": [
+        {
+          "name": "03.1 GET the status list: reachable",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('200 and a BitstringStatusListCredential', () => { pm.response.to.have.status(200); pm.expect(json().type).to.include('BitstringStatusListCredential'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gatewayUrl}}/credentials/status-list/{{listIdEnc}}"
+          }
+        },
+        {
+          "name": "03.2 GET the token: reachable, right media type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('200 statuslist+jwt', () => { pm.response.to.have.status(200); pm.expect(pm.response.headers.get('Content-Type')).to.include('application/statuslist+jwt'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gatewayUrl}}/credentials/status-list/{{listIdEnc}}/token"
+          }
+        },
+        {
+          "name": "03.3 POST to the status list path is refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('403: the location is GET only', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/credentials/status-list/{{listIdEnc}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "03.4 DELETE on the status list path is refused",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('403', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{gatewayUrl}}/credentials/status-list/{{listIdEnc}}"
+          }
+        },
+        {
+          "name": "03.5 issuing is not reachable",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('404: only the status list path is proxied', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/credentials/issue",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "03.6 verifying is not reachable",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/credentials/verify",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "03.7 suspending is not reachable through the gateway",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('not proxied: 404 from nginx itself', () => pm.response.to.have.status(404));",
+                  "pm.sendRequest(pm.variables.replaceIn('{{baseUrl}}/credentials/{{ldpId}}/verify'), (err, res) => {",
+                  "  pm.test('and the credential was NOT suspended (checked directly against the service)', () => { pm.expect(err).to.be.null; pm.expect(res.json().status).to.eql('ISSUED'); });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/credentials/{{ldpId}}/suspend",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"reasonCode\": \"OTHER\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "03.8 the status history is not reachable through the gateway",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('404: suspending is not public', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gatewayUrl}}/credentials/{{ldpId}}/status-history"
+          }
+        },
+        {
+          "name": "03.9 a suspension list IS reachable (it is public like the revocation list)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('200, statusPurpose suspension', () => { pm.response.to.have.status(200); pm.expect(json().credentialSubject.statusPurpose).to.eql('suspension'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gatewayUrl}}/credentials/status-list/{{susListEnc}}"
+          }
+        },
+        {
+          "name": "03.10 revoking is not reachable through the gateway",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const V2 = 'https://www.w3.org/ns/credentials/v2';",
+                  "const SUITE = 'https://w3id.org/security/suites/ed25519-2020/v1';",
+                  "const dec = (s) => JSON.parse(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)));",
+                  "const jwtParts = (t) => { const p = t.split('.'); return { header: dec(p[0]), payload: dec(p[1]) }; };",
+                  "const json = () => pm.response.json();",
+                  "const get = (k) => pm.collectionVariables.get(k);",
+                  "const set = (k, v) => pm.collectionVariables.set(k, typeof v === 'string' ? v : JSON.stringify(v));",
+                  "const entryListId = (e) => decodeURIComponent((e.statusListCredential || e.revocationListCredential).split('/').pop());",
+                  "const created = () => pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "// one entry (old code, or suspension off) or a list of them: pick by purpose",
+                  "const entryOf = (st, purpose) => [].concat(st || []).find((e) => (e.statusPurpose || 'revocation') === (purpose || 'revocation'));",
+                  "",
+                  "pm.test('not proxied: 404 or 405 from nginx itself', () => pm.expect(pm.response.code).to.be.oneOf([404, 405]));",
+                  "pm.sendRequest(pm.variables.replaceIn('{{baseUrl}}/credentials/{{ldpId}}/verify'), (err, res) => {",
+                  "  pm.test('and the credential was NOT revoked (checked directly against the service)', () => {",
+                  "    pm.expect(err).to.be.null;",
+                  "    pm.expect(res.json().status).to.eql('ISSUED');",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{gatewayUrl}}/credentials/{{ldpId}}"
+          }
+        }
+      ]
+    }
+  ]
+}

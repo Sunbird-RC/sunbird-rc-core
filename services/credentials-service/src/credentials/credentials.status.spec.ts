@@ -105,6 +105,57 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     expect(res.verified).toBe(false);
   });
 
+  describe('feature switched off, credential issued while it was on (it carries a status entry)', () => {
+    it('a stored ISSUED credential is decided by its stored state: OK / DB_STATE, accepted', async () => {
+      const { service, statusList } = build({ enabled: false });
+      const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
+      expect(statusList.checkBit).not.toHaveBeenCalled();
+      expect(res.statusCheck).toMatchObject({ result: 'OK', accepted: true });
+      expect(res.statusCheck.details).toEqual([{ purpose: 'revocation', result: 'OK', reason: 'DB_STATE' }]);
+      expect(res.checks[0]).toMatchObject({ revoked: 'OK', statusPolicy: 'OK' });
+      expect(res.verified).toBe(true);
+    });
+
+    it('a stored REVOKED credential is FAILED / REVOKED', async () => {
+      const { service } = build({ enabled: false });
+      const res: any = await service.verifyCredential(JWT, VCStatus.REVOKED);
+      expect(res.statusCheck).toMatchObject({ result: 'FAILED', accepted: false });
+      expect(res.statusCheck.details[0].reason).toBe('REVOKED');
+      expect(res.checks[0]).toMatchObject({ revoked: 'NOK', statusPolicy: 'NOK' });
+      expect(res.verified).toBe(false);
+    });
+
+    it('a stored SUSPENDED credential is FAILED / SUSPENDED', async () => {
+      const { service } = build({ enabled: false });
+      const res: any = await service.verifyCredential(JWT, VCStatus.SUSPENDED);
+      expect(res.statusCheck).toMatchObject({ result: 'FAILED', accepted: false });
+      expect(res.statusCheck.details[0].reason).toBe('SUSPENDED');
+      expect(res.verified).toBe(false);
+    });
+
+    it('a stored state that is not final (PENDING) is not trusted: still NOT_CHECKED / STATUS_DISABLED, rejected', async () => {
+      const { service } = build({ enabled: false });
+      const res: any = await service.verifyCredential(JWT, VCStatus.PENDING);
+      expect(res.statusCheck.details[0].reason).toBe('STATUS_DISABLED');
+      expect(res.verified).toBe(false);
+    });
+
+    it('with no stored record (a credential sent in the body) nothing can decide: NOT_CHECKED / STATUS_DISABLED, rejected', async () => {
+      const { service } = build({ enabled: false });
+      const res: any = await service.verifyCredential(JWT);
+      expect(res.statusCheck).toMatchObject({ result: 'NOT_CHECKED', accepted: false });
+      expect(res.statusCheck.details[0].reason).toBe('STATUS_DISABLED');
+      expect(res.verified).toBe(false);
+    });
+
+    it('with ALLOW_UNCHECKED_STATUS a body-verified credential is accepted but still reported NOT_CHECKED', async () => {
+      const { service } = build({ enabled: false, allowUnchecked: true });
+      const res: any = await service.verifyCredential(JWT);
+      expect(res.statusCheck).toMatchObject({ result: 'NOT_CHECKED', accepted: true });
+      expect(res.verified).toBe(true);
+    });
+  });
+
   it('unknown status entry type is NOT_CHECKED/UNSUPPORTED_TYPE and rejected', async () => {
     const { service, identity } = build();
     identity.verifyJwt.mockResolvedValue({

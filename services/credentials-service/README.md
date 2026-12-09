@@ -180,6 +180,8 @@ The IETF reference in an SD-JWT VC:
 
 If a credential has a status entry, **the list decides**. The stored state (verify by id) can only make the result stricter (`REVOKED` gives `FAILED`). It never turns an unchecked status into `OK`.
 
+One exception: with `STATUS_LIST_ENABLED=false` the lists are not read at all, so a credential this service stored (verify by id) is decided by its stored state: `OK` (reason `DB_STATE`) when active, `FAILED` when revoked or suspended. This keeps credentials issued while the lists were on verifiable after switching them off.
+
 If a credential has **no** status entry, the stored state is the status, because this service records revocations itself: verifying by id gives `OK` (reason `DB_STATE`) for an active credential and `FAILED` for a revoked one. A credential presented without a stored record is `NOT_CHECKED`.
 
 `statusCheck.details[].reason` explains each case. The W3C Bitstring Status List error names are used where the spec defines one:
@@ -187,7 +189,7 @@ If a credential has **no** status entry, the stored state is the status, because
 | Reason | Result | Meaning |
 |---|---|---|
 | `REVOKED` | FAILED | The bit is on, or the stored state is revoked |
-| `DB_STATE` | OK | No status entry, and the stored state says the credential is active |
+| `DB_STATE` | OK | The stored state decided and says the credential is active: it has no status entry, the status lists are off, or (for suspension) the stored state is authoritative |
 | `STATUS_RETRIEVAL_ERROR` | NOT_CHECKED | The list could not be fetched (not found here, or a database error) |
 | `STATUS_VERIFICATION_ERROR` | NOT_CHECKED | The list itself cannot be trusted: wrong issuer, outside its validity dates, bad signature, or published for another purpose |
 | `STATUS_LIST_LENGTH_ERROR` | NOT_CHECKED | A Bitstring list shorter than the minimum (`STATUS_LIST_MIN_LENGTH`, 131,072) |
@@ -195,7 +197,7 @@ If a credential has **no** status entry, the stored state is the status, because
 | `RANGE_ERROR` | NOT_CHECKED | The position is outside the list |
 | `NO_STATUS_ENTRY` | NOT_CHECKED | The credential has no status entry |
 | `UNSUPPORTED_FORMAT` | NOT_CHECKED | The format (mdoc) has no status mechanism |
-| `STATUS_DISABLED` | NOT_CHECKED | The credential has an entry but `STATUS_LIST_ENABLED` is off |
+| `STATUS_DISABLED` | NOT_CHECKED | The credential has an entry, `STATUS_LIST_ENABLED` is off, and there is no stored record to decide (a credential sent in the body) |
 | `UNSUPPORTED_TYPE` | NOT_CHECKED | The entry is of a type this service does not know |
 | `REMOTE_LIST_NOT_SUPPORTED` | NOT_CHECKED | The list is hosted on another server |
 
