@@ -262,17 +262,23 @@ structurally different presentation shape, since mdoc has its own
 device-binding and session-transcript mechanism rather than a JWT wrapper.
 
 #### 3.8 Verification chain
-6. **oid4vc-service**: verifies holder/device signature, checks `nonce`/session-transcript freshness, verifies each embedded credential's signature + revocation status + holder binding (via `credentials-service /verify` for the JOSE/JSON-LD formats, or `@auth0/mdl`'s `Verifier` for mdoc), then evaluates the DCQL query against the disclosed claims
+6. **oid4vc-service**: verifies holder/device signature, checks `nonce`/session-transcript freshness, verifies each embedded credential's signature + revocation and suspension status + holder binding (via `credentials-service /verify` for the JOSE/JSON-LD formats, or `@auth0/mdl`'s `Verifier` for mdoc), then evaluates the DCQL query against the disclosed claims
 7. **oid4vc-service → Wallet**: `{status: "ok"}` (or `403` with a `checks` map showing exactly which stage failed)
 
 #### 3.9 Verifier polls the result
 8. **Verifier → oid4vc-service**: `GET /vp/status/:id`
 9. **oid4vc-service → Verifier**: `{verified: true, checks: {holderSignature, nonce, credentialSignatures, holderBinding, revocation, dcql}, claims, holderDid}`
 
-All six checks returning `OK` together is the cryptographic proof that (a)
-the presenter controls the holder/device key, (b) the presented VC(s) are
-genuine, unrevoked, and bound to that same holder, and (c) the disclosed
-claims satisfy exactly what the verifier asked for via DCQL.
+`holderSignature`, `nonce`, `credentialSignatures`, `holderBinding` and `dcql`
+must be `OK`. `revocation` is `OK` when credentials-service checked the
+credential's status, and `NOT_CHECKED` when the credential has no status
+mechanism (every mdoc) or its unchecked status was accepted. A credential
+that is revoked or suspended, or whose declared status could not be checked,
+is rejected (403) unless credentials-service has `ALLOW_UNCHECKED_STATUS=true`.
+A credentials-service from before `statusCheck` existed (v2.1.1, for example during a rolling upgrade) is still understood: its `revoked` flag decides. `NOK` rejects, `OK` passes, and a credential with no status entry passes as `NOT_CHECKED`.
+Together they show that (a) the presenter controls the holder/device key,
+(b) the presented VC(s) are genuine and bound to that same holder, and (c) the
+disclosed claims satisfy exactly what the verifier asked for via DCQL.
 
 ---
 
@@ -457,7 +463,8 @@ Per-schema OID4VCI opt-in is set via the schema payload's `oid4vciConfig`:
 |---|---|
 | `DATABASE_URL` | dedicated DB |
 | `IDENTITY_BASE_URL` / `SCHEMA_BASE_URL` | dependency URLs |
-| `STATUS_LIST_ENABLED` | turns on `credentialStatus`/revocation-list checks — recommended `true` in production so OID4VP's `revocation` check means something |
+| `STATUS_LIST_ENABLED` | turns on `credentialStatus`/revocation-list checks — recommended `true` in production. With it off, a credential that declares a status is reported `NOT_CHECKED` and rejected |
+| `ALLOW_UNCHECKED_STATUS` | credentials-service. Default `false`: a declared status that could not be checked (`NOT_CHECKED`) is rejected. `true` accepts it but still reports `NOT_CHECKED`. Credentials with no status entry, and mdoc, are always accepted with a warning |
 
 ### 4.5 Java registry (optional — only if wiring automatic offers)
 
@@ -694,7 +701,7 @@ holder's `did:jwk:...`, proving holder binding.
 curl -s -X POST http://localhost:3000/credentials/verify \
   -H "Content-Type: application/json" \
   -d '{"verifiableCredential":"<the credential string from step 4>"}'
-# {"checks":[{"expired":"OK","proof":"OK"}]}
+# {"verified":true,"checks":[{"statusPolicy":"OK","expired":"OK","proof":"OK"}],"statusCheck":{"result":"NOT_CHECKED","accepted":true,"details":[...]},"warnings":["status not checked: NO_STATUS_ENTRY"]}
 ```
 
 ### 6.5 Full OID4VP verifier flow
@@ -754,7 +761,7 @@ curl -s http://localhost:3400/vp/status/<transaction_id>
 | Format not enabled for that schema | `400 {"message":"Format 'X' not supported for this credential"}` |
 | Unknown/expired offer id | `404 {"message":"Offer not found or expired"}` |
 | Unsupported `grant_type` | `400 {"message":"unsupported_grant_type"}` |
-| Tampered credential on verify | `200 {"checks":[{"expired":"OK","proof":"NOK"}]}` |
+| Tampered credential on verify | `200 {"verified":false,"checks":[{"expired":"OK","proof":"NOK",...}]}` |
 | VP with unknown/bogus `state` | `400 {"message":"unknown or expired state"}` |
 | VP missing `state` | `400 {"message":"missing state"}` |
 | Unknown VP transaction | `404 {"message":"VP transaction not found"}` |
@@ -900,6 +907,14 @@ content) for wallets to verify the template hasn't been tampered with. When
   to only the paths it needs.
 - **`STATUS_LIST_ENABLED=true`** on `credentials-service` if revocation
   should mean anything for OID4VP's `revocation` check.
+  oid4vc-service sends VC 1.1 for `ldp_vc` credentials, and with the status
+  list on credentials-service refuses VC 1.1 JSON-LD, so also set
+  `STATUS_LIST_CREDENTIAL_VERSION=2.0` on `credentials-service`. `jwt_vc_json`
+  and SD-JWT credentials are not affected.
+- **`CREDENTIAL_SERVICE_PUBLIC_URL=https://<your-domain>`** on
+  `credentials-service`. Status list addresses signed into credentials use it,
+  and external verifiers must be able to fetch `GET /credentials/status-list/...`
+  through the gateway.
 - **Key rotation:** decide and document a rotation cadence for the
   underlying DID keys — not implemented automatically.
 

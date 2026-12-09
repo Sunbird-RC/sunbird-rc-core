@@ -16,35 +16,82 @@ enum VCStatus {
   PENDING
   ISSUED
   REVOKED
+  SUSPENDED
 }
 
 model VerifiableCredentials {
-  id                String    @id @default(uuid())
-  type              String[]
-  issuer            String
-  issuanceDate      String
-  expirationDate    String?
-  credential_schema String
-  subject           Json
-  subjectId         String
-  unsigned          Json?
-  signed            Json?
-  proof             Json?
-  status            VCStatus  @default(ISSUED)
-  format            String    @default("ldp_vc")
-  enveloped         String?
-  statusListIndex   Int?
-  statusListCredential String?
-  created_at        DateTime  @default(now())
-  updated_at        DateTime? @default(now())
-  createdBy         String?
-  updatedBy         String?
-  tags              String[]
+  id                       String    @id @default(uuid())
+  type                     String[]
+  issuer                   String
+  issuanceDate             String
+  expirationDate           String?
+  credential_schema        String
+  subject                  Json
+  subjectId                String
+  unsigned                 Json?
+  signed                   Json?
+  proof                    Json?
+  status                   VCStatus  @default(ISSUED)
+  format                   String    @default("ldp_vc")
+  enveloped                String?
+  statusListIndex          Int?
+  statusListCredential     String?
+  statusListSynced         Boolean   @default(true)
+  suspensionListCredential String?
+  suspensionListIndex      Int?
+  suspensionListSynced     Boolean   @default(true)
+  created_at               DateTime  @default(now())
+  updated_at               DateTime? @default(now())
+  createdBy                String?
+  updatedBy                String?
+  tags                     String[]
+
+  @@index([statusListSynced])
+  @@index([suspensionListSynced])
+  @@index([statusListCredential, status])
+  @@index([suspensionListCredential])
 }
 
 model RevocationLists {
-  issuer                 String   @id
+  issuer                 String
+  purpose                String   @default("revocation")
   latestRevocationListId String
   lastCredentialIdx      Int
   allRevocationLists     String[]
+  latestListFormat       String   @default("RevocationList2020")
+  latestListLength       Int      @default(100000)
+
+  @@id([issuer, purpose])
+}
+
+model StatusListAllocations {
+  listId String
+  idx    Int
+
+  @@id([listId, idx])
+}
+
+model CredentialStatusEvents {
+  id           String   @id @default(uuid())
+  credentialId String
+  action       String
+  fromStatus   String
+  toStatus     String
+  reasonCode   String
+  note         String?
+  createdAt    DateTime @default(now())
+  seq          Int      @default(autoincrement())
+
+  @@index([credentialId, createdAt])
+}
+
+model StatusReasons {
+  action      String
+  code        String
+  label       String
+  description String?
+  active      Boolean @default(true)
+  sortOrder   Int     @default(0)
+
+  @@id([action, code])
 }

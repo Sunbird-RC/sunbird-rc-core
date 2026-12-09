@@ -53,7 +53,7 @@ make build scan-images      # build every image, then scan it (needs trivy)
 |---|---|---|
 | W3C VC Data Model 2.0 test suite | Not integrated | SBCOSS-1209 (VCDM 2.0), plus a VC-API adapter so the suite can call RC |
 | W3C Data Integrity EdDSA / ECDSA cryptosuite suites | Not integrated | SBCOSS-1209 |
-| W3C Bitstring Status List suite | Not integrated | SBCOSS-1206. The suite covers issue/verify only; revocation negatives must be RC's own tests |
+| W3C Bitstring Status List suite | Not integrated | Bitstring Status List is implemented. The suite covers issue/verify only; revocation negatives must be RC's own tests |
 | OIDF OpenID4VCI conformance | Not integrated | SBCOSS-1208 (Authorization Code + PKCE, `tx_code`) |
 | OIDF OpenID4VP conformance | Not integrated | Planned for the next PR; RC first has to trust the suite's test issuer keys |
 | SD-JWT reference vectors (RFC 9901) | Not integrated | No blocker; next step |

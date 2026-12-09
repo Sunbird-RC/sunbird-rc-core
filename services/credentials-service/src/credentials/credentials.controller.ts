@@ -23,6 +23,14 @@ import { GetCredentialsByTagsResponseDTO } from './dto/getCredentialsByTags.dto'
 import { GetCredentialByIdResponseDTO } from './dto/getCredentialById.dto';
 import { RevocationListDTO } from './dto/revocaiton-list.dto';
 import { VerifyCredentialDTO } from './dto/verify-credential.dto';
+import { StatusChangeDTO } from './dto/status-change.dto';
+
+const etagMatches = (etag: string, header?: string | string[]) =>
+  !!header &&
+  String(header)
+    .split(',')
+    .map((v) => v.trim().replace(/^W\//, ''))
+    .some((v) => v === etag || v === '*');
 
 @Controller('credentials')
 export class CredentialsController {
@@ -63,6 +71,14 @@ export class CredentialsController {
       isNaN(parseInt(page)) ? 1 : parseInt(page),
       isNaN(parseInt(limit)) ? 10 : parseInt(limit)
     );
+  }
+
+  @ApiTags('Status')
+  @Get('status-reasons')
+  @ApiQuery({ name: 'action', required: false, description: 'revoke, suspend or reinstate. Without it, all three are returned.' })
+  @ApiResponse({ description: 'The reason codes a caller may use, per action, with a label and description for display: { REVOKE: [{ code, label, description }], ... }' })
+  getStatusReasons(@Query('action') action?: string) {
+    return this.credentialsService.getStatusReasons(action);
   }
 
   @Get(':id')
@@ -115,6 +131,34 @@ export class CredentialsController {
     return this.credentialsService.deleteCredential(id);
   }
 
+  @ApiTags('Status')
+  @Post(':id/revoke')
+  @ApiResponse({ description: 'Revokes the credential permanently. Needs a reasonCode from GET /credentials/status-reasons?action=revoke and may carry a short note.' })
+  revokeCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
+    return this.credentialsService.revokeCredential(id, body);
+  }
+
+  @ApiTags('Status')
+  @Post(':id/suspend')
+  @ApiResponse({ description: 'Suspends an ISSUED credential (reversible). Needs a reasonCode from GET /credentials/status-reasons?action=suspend and may carry a short note.' })
+  suspendCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
+    return this.credentialsService.suspendCredential(id, body);
+  }
+
+  @ApiTags('Status')
+  @Post(':id/reinstate')
+  @ApiResponse({ description: 'Reinstates a SUSPENDED credential. Needs a reasonCode from GET /credentials/status-reasons?action=reinstate and may carry a short note. A revoked credential is refused (409).' })
+  reinstateCredential(@Param('id') id: string, @Body() body: StatusChangeDTO) {
+    return this.credentialsService.reinstateCredential(id, body);
+  }
+
+  @ApiTags('Status')
+  @Get(':id/status-history')
+  @ApiResponse({ description: 'Every status change of the credential, oldest first: action, states, reason code, note and time.' })
+  getStatusHistory(@Param('id') id: string) {
+    return this.credentialsService.getStatusHistory(id);
+  }
+
   @Get(':id/verify')
   verifyCredentialById(@Param('id') credId: string) {
     return this.credentialsService.verifyCredentialById(credId);
@@ -130,9 +174,30 @@ export class CredentialsController {
   }
 
   @Get('status-list/:id')
-  @ApiResponse({ description: 'Returns the signed StatusList/RevocationList2020 credential' })
-  getStatusListCredential(@Param('id') id: string) {
-    return this.credentialsService.getStatusListCredential(id);
+  @ApiResponse({
+    description:
+      'Returns the signed status list credential (W3C Bitstring Status List; older lists are RevocationList2020). Public and cacheable.',
+  })
+  async getStatusListCredential(@Param('id') id: string, @Res() res: Response, @Req() req?: Request) {
+    const { signed, etag, ttlSeconds } = await this.credentialsService.getStatusListCredentialWithMeta(id);
+    res.header('ETag', etag).header('Cache-Control', `max-age=${ttlSeconds}`);
+    if (etagMatches(etag, req?.headers?.['if-none-match'])) return res.status(304).send();
+    return res.send(signed);
+  }
+
+  @Get('status-list/:id/token')
+  @ApiResponse({
+    description:
+      'Returns the IETF Token Status List for the given status list as an issuer-signed statuslist+jwt. A signed token is reused until the list changes or its ttl passes. Public and cacheable.',
+  })
+  async getStatusListToken(@Param('id') id: string, @Res() res: Response, @Req() req?: Request) {
+    const { token, ttl, etag } = await this.credentialsService.getStatusListToken(id);
+    res
+      .header('Content-Type', 'application/statuslist+jwt')
+      .header('ETag', etag)
+      .header('Cache-Control', `max-age=${ttl}`);
+    if (etagMatches(etag, req?.headers?.['if-none-match'])) return res.status(304).send();
+    return res.send(token);
   }
 
   @Get('revocation-list')
