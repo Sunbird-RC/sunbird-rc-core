@@ -174,12 +174,12 @@ describe('StatusListService — buildCredentialStatus / list references', () => 
     expect(r.id).toBe('list-1#0');
   });
 
-  it('localListId inverts publicRef, keeps legacy ids, and refuses other hosts', () => {
+  it('localListId inverts publicRef, keeps legacy ids, and finds the id whatever the host', () => {
     process.env.STATUS_LIST_BASE_URL = 'https://issuer.example/credentials/status-list';
     const s = service();
     expect(s.localListId(s.publicRef('did:rcw:abc'))).toBe('did:rcw:abc');
     expect(s.localListId('did:rcw:legacy-list')).toBe('did:rcw:legacy-list');
-    expect(s.localListId('https://other.example/status-list/x')).toBeNull();
+    expect(s.localListId('https://other.example/status-list/x')).toBe('x');
   });
 });
 

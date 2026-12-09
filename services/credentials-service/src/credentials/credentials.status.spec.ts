@@ -2,6 +2,7 @@ import { VCStatus } from '@prisma/client';
 import * as jsonld from 'jsonld';
 import { CredentialsService } from './credentials.service';
 import { StatusListService } from './utils/status-list.service';
+import { listIdFromAddress } from './utils/status-list-uri';
 import { RevocationList } from '../revocation-list/revocation-list.helper';
 
 const ENTRY = {
@@ -26,7 +27,7 @@ const build = ({ enabled = true, allowUnchecked = false, bit = { result: 'OK' } 
   };
   const statusList = {
     checkBit: jest.fn().mockResolvedValue(bit),
-    localListId: jest.fn((ref: string) => (/^https?:\/\/other/.test(ref) ? null : ref.replace('https://me/status-list/', ''))),
+    localListId: jest.fn((ref: string) => listIdFromAddress(ref)),
   };
   const service = new CredentialsService(
     {} as any,
@@ -186,16 +187,73 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
   });
 
-  it('entry pointing at another host is NOT_CHECKED/REMOTE_LIST_NOT_SUPPORTED, never fetched, rejected', async () => {
-    const { service, identity, statusList } = build();
+  it('entry pointing at another host whose list is not here is NOT_CHECKED/REMOTE_LIST_NOT_SUPPORTED, rejected', async () => {
+    process.env.STATUS_LIST_BASE_URL = 'https://me.example/credentials/status-list';
+    const { service, identity, statusList } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
     identity.verifyJwt.mockResolvedValue({
       verified: true,
       payload: { vc: { credentialStatus: { ...BITSTRING_ENTRY, statusListCredential: 'https://other.example/l/1' } } },
     });
     const res: any = await service.verifyCredential(JWT);
-    expect(statusList.checkBit).not.toHaveBeenCalled();
+    expect(statusList.checkBit).toHaveBeenCalledWith('1', 42, 'revocation', expect.any(Function));
     expect(res.statusCheck.details[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
     expect(res.verified).toBe(false);
+    delete process.env.STATUS_LIST_BASE_URL;
+  });
+
+  describe('a list is found by its id, whatever address was signed into the credential', () => {
+    afterEach(() => {
+      delete process.env.STATUS_LIST_BASE_URL;
+      delete process.env.CREDENTIAL_SERVICE_PUBLIC_URL;
+    });
+    const credentialWith = (identity: any, address: string) =>
+      identity.verifyJwt.mockResolvedValue({
+        verified: true,
+        payload: { vc: { credentialStatus: { ...BITSTRING_ENTRY, statusListCredential: address } } },
+      });
+
+    it('a credential issued under an earlier public URL still resolves its list', async () => {
+      process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://new-host.example';
+      const { service, identity, statusList } = build();
+      credentialWith(identity, 'https://old-host.example/credentials/status-list/did%3Arcw%3Alist-1');
+      const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
+      expect(statusList.checkBit).toHaveBeenCalledWith('did:rcw:list-1', 42, 'revocation', expect.any(Function));
+      expect(res.statusCheck.result).toBe('OK');
+      expect(res.verified).toBe(true);
+    });
+
+    it('a revocation is still found through the earlier address', async () => {
+      process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://new-host.example';
+      const { service, identity } = build({ bit: { result: 'FAILED', reason: 'REVOKED' } });
+      credentialWith(identity, 'https://old-host.example/credentials/status-list/did%3Arcw%3Alist-1');
+      const res: any = await service.verifyCredential(JWT);
+      expect(res.checks[0].revoked).toBe('NOK');
+      expect(res.verified).toBe(false);
+    });
+
+    it('a custom STATUS_LIST_BASE_URL path does not matter either', async () => {
+      process.env.STATUS_LIST_BASE_URL = 'https://cdn.example/lists';
+      const { service, identity, statusList } = build();
+      credentialWith(identity, 'https://other-cdn.example/somewhere/else/did%3Arcw%3Alist-2');
+      await service.verifyCredential(JWT);
+      expect(statusList.checkBit).toHaveBeenCalledWith('did:rcw:list-2', 42, 'revocation', expect.any(Function));
+    });
+
+    it('an address under this service whose list is not found stays STATUS_RETRIEVAL_ERROR', async () => {
+      process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://me.example';
+      const { service, identity } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
+      credentialWith(identity, 'https://me.example/credentials/status-list/did%3Arcw%3Amissing');
+      const res: any = await service.verifyCredential(JWT);
+      expect(res.statusCheck.details[0].reason).toBe('STATUS_RETRIEVAL_ERROR');
+    });
+
+    it('an address with no list id is NOT_CHECKED/REMOTE_LIST_NOT_SUPPORTED, never looked up', async () => {
+      const { service, identity, statusList } = build();
+      credentialWith(identity, 'https://other.example/');
+      const res: any = await service.verifyCredential(JWT);
+      expect(statusList.checkBit).not.toHaveBeenCalled();
+      expect(res.statusCheck.details[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
+    });
   });
 
   it('Bitstring entry with no index is NOT_CHECKED/MALFORMED_VALUE_ERROR', async () => {
@@ -465,15 +523,25 @@ describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status
     expect(statusList.checkBit).toHaveBeenCalledWith('list-9', 42, 'revocation', expect.any(Function));
   });
 
-  it('a token URI on another host is not fetched: NOT_CHECKED/REMOTE_LIST_NOT_SUPPORTED, rejected', async () => {
-    const { service, identity, statusList } = build();
+  it('a token URI on another host whose list is not here is NOT_CHECKED/REMOTE_LIST_NOT_SUPPORTED, rejected', async () => {
+    const { service, identity, statusList } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
     identity.verifySdJwt.mockResolvedValue(
       sdJwt({ status: { status_list: { idx: 1, uri: 'https://other.example/credentials/status-list/x/token' } } })
     );
     const res: any = await service.verifyCredential(SDJWT);
-    expect(statusList.checkBit).not.toHaveBeenCalled();
+    expect(statusList.checkBit).toHaveBeenCalledWith('x', 1, 'revocation', expect.any(Function));
     expect(res.statusCheck.details[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
     expect(res.verified).toBe(false);
+  });
+
+  it('a token URI issued under an earlier public URL still resolves its list', async () => {
+    const { service, identity, statusList } = build();
+    identity.verifySdJwt.mockResolvedValue(
+      sdJwt({ status: { status_list: { idx: 11, uri: 'https://old-host.example/credentials/status-list/did%3Arcw%3Alist-5/token' } } })
+    );
+    const res: any = await service.verifyCredential(SDJWT);
+    expect(statusList.checkBit).toHaveBeenCalledWith('did:rcw:list-5', 11, 'revocation', expect.any(Function));
+    expect(res.statusCheck.result).toBe('OK');
   });
 
   it('a malformed reference (idx not a whole number) is MALFORMED_VALUE_ERROR', async () => {

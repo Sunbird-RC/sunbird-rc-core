@@ -3,7 +3,7 @@ import { PrismaClient, VCStatus } from '@prisma/client';
 import { IdentityUtilsService } from './identity.utils.service';
 import { RevocationListImpl } from '../../revocation-list/revocation-list.impl';
 import { createHash, randomInt } from 'crypto';
-import { statusListBaseUrl, statusListTokenUri } from './status-list-uri';
+import { listIdFromAddress, statusListBaseUrl, statusListTokenUri } from './status-list-uri';
 import { CredentialPayload, DIDDocument, IssuerType, Proof } from 'vc.types';
 import { JwtCredentialSubject } from 'src/app.interface';
 import { StatusResult } from '../dto/verify-response.dto';
@@ -52,10 +52,7 @@ export class StatusListService {
   }
 
   localListId(ref: string): string | null {
-    const base = baseUrl();
-    if (base && ref.startsWith(base + '/')) return decodeURIComponent(ref.slice(base.length + 1));
-    if (/^https?:\/\//i.test(ref)) return null;
-    return ref;
+    return listIdFromAddress(ref);
   }
 
   //

@@ -27,10 +27,41 @@ export function statusListTokenUri(statusListCredential: string): string {
   return `${base}/credentials/status-list/${encodeURIComponent(statusListCredential)}/token`;
 }
 
+const isHttpAddress = (ref: string) => /^https?:\/\//i.test(ref);
+
+const decodeId = (segment: string): string | null => {
+  try {
+    return segment ? decodeURIComponent(segment) : null;
+  } catch {
+    return null;
+  }
+};
+
+// The id of a status list from the address signed into a credential. The id identifies the list,
+// so the host and any base path in front of it do not matter (they change when the public URL does).
+export function listIdFromAddress(ref: string): string | null {
+  if (!isHttpAddress(ref)) return ref;
+  try {
+    const segments = new URL(ref).pathname.split('/').filter(Boolean);
+    return decodeId(segments[segments.length - 1] ?? '');
+  } catch {
+    return null;
+  }
+}
+
 export function listIdFromTokenUri(uri: string): string | null {
-  const base = publicServiceUrl();
-  const prefix = `${base}/credentials/status-list/`;
-  if (!base || !uri.startsWith(prefix) || !uri.endsWith('/token')) return null;
-  const id = uri.slice(prefix.length, -'/token'.length);
-  return id ? decodeURIComponent(id) : null;
+  try {
+    const match = /\/credentials\/status-list\/([^/]+)\/token\/?$/.exec(new URL(uri).pathname);
+    return match ? decodeId(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+// True when an address is an http(s) address outside this service's own, so a list that is
+// not found there can be reported as hosted elsewhere.
+export function isForeignListAddress(ref: string, kind: 'list' | 'token'): boolean {
+  if (!isHttpAddress(ref)) return false;
+  const own = kind === 'token' ? `${publicServiceUrl()}/credentials/status-list/` : `${statusListBaseUrl()}/`;
+  return !ref.startsWith(own);
 }

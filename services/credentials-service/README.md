@@ -199,7 +199,7 @@ If a credential has **no** status entry, the stored state is the status, because
 | `UNSUPPORTED_FORMAT` | NOT_CHECKED | The format (mdoc) has no status mechanism |
 | `STATUS_DISABLED` | NOT_CHECKED | The credential has an entry, `STATUS_LIST_ENABLED` is off, and there is no stored record to decide (a credential sent in the body) |
 | `UNSUPPORTED_TYPE` | NOT_CHECKED | The entry is of a type this service does not know |
-| `REMOTE_LIST_NOT_SUPPORTED` | NOT_CHECKED | The list is hosted on another server |
+| `REMOTE_LIST_NOT_SUPPORTED` | NOT_CHECKED | The address is outside this service and the list is not here (a list is found by its id, so the host in the address does not matter) |
 
 ### The verification policy
 
@@ -439,7 +439,7 @@ test/                        end-to-end tests
 - **JWT VC keeps the nested `vc` claim shape.** With a status entry it is a VC 2.0 credential in that shape, not the VC-JOSE-COSE form.
 - **The IETF Token Status List is still an IETF draft** (draft-ietf-oauth-status-list). The token uses two bits per entry (0 valid, 1 revoked, 2 suspended).
 - A signed IETF token is a JWT. The CWT form (used for mdoc) is not produced.
-- `CREDENTIAL_SERVICE_PUBLIC_URL` must be a public HTTPS address. It is signed into each credential and cannot be corrected later; the service does not check that it is HTTPS or reachable.
+- `CREDENTIAL_SERVICE_PUBLIC_URL` must be a public HTTPS address. It is signed into each credential and cannot be corrected later; the service does not check that it is HTTPS or reachable. Changing it later does not break verification here, because a list is found by its id and not by the host in the address. Outside verifiers still fetch the address signed into the credential, so keep the old address working or redirect it.
 - The issuer key of a `did:rcw` issuer only resolves inside Sunbird RC. External verifiers need a `did:web` issuer (set `WEB_DID_BASE_URL` on identity-service).
 
 ## Authors and links

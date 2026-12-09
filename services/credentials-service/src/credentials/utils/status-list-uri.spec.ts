@@ -1,4 +1,11 @@
-import { listIdFromTokenUri, publicServiceUrl, statusListBaseUrl, statusListTokenUri } from './status-list-uri';
+import {
+  isForeignListAddress,
+  listIdFromAddress,
+  listIdFromTokenUri,
+  publicServiceUrl,
+  statusListBaseUrl,
+  statusListTokenUri,
+} from './status-list-uri';
 import { StatusListService } from './status-list.service';
 
 const KEYS = ['CREDENTIAL_SERVICE_PUBLIC_URL', 'CREDENTIAL_SERVICE_BASE_URL', 'STATUS_LIST_BASE_URL'];
@@ -68,17 +75,28 @@ describe('status list addresses', () => {
 
     it.each([
       ['another host', 'https://other.example/credentials/status-list/did%3Arcw%3Aabc/token'],
+      ['an earlier public URL over http', 'http://old.example/credentials/status-list/did%3Arcw%3Aabc/token'],
+      ['a base path in front', 'https://issuer.example/api/credentials/status-list/did%3Arcw%3Aabc/token'],
+      ['a trailing slash', 'https://issuer.example/credentials/status-list/did%3Arcw%3Aabc/token/'],
+    ])('listIdFromTokenUri finds the id behind %s: the host does not matter', (_name, uri) => {
+      process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
+      expect(listIdFromTokenUri(uri)).toBe('did:rcw:abc');
+    });
+
+    it.each([
       ['a different path', 'https://issuer.example/credentials/other/did:rcw:abc/token'],
       ['no /token suffix', 'https://issuer.example/credentials/status-list/did:rcw:abc'],
       ['an empty id', 'https://issuer.example/credentials/status-list//token'],
-      ['a prefix lookalike', 'https://issuer.example.evil.com/credentials/status-list/did%3Arcw%3Aabc/token'],
+      ['a relative address', '/credentials/status-list/did%3Arcw%3Aabc/token'],
+      ['a malformed escape', 'https://issuer.example/credentials/status-list/%E0%A4%A/token'],
+      ['not an address at all', 'not a uri'],
     ])('listIdFromTokenUri refuses %s', (_name, uri) => {
       process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
       expect(listIdFromTokenUri(uri)).toBeNull();
     });
 
-    it('listIdFromTokenUri refuses everything when no base URL is configured', () => {
-      expect(listIdFromTokenUri('/credentials/status-list/did%3Arcw%3Aabc/token')).toBeNull();
+    it('listIdFromTokenUri does not need a base URL to be configured', () => {
+      expect(listIdFromTokenUri('https://anywhere.example/credentials/status-list/did%3Arcw%3Aabc/token')).toBe('did:rcw:abc');
     });
   });
 
@@ -93,9 +111,47 @@ describe('status list addresses', () => {
       expect(s.localListId(entry.statusListCredential)).toBe('did:rcw:list-1');
     });
 
-    it('a list on another host is not local', () => {
+    it('a list address on another host is found by its id: the host does not matter', () => {
       process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
-      expect(service().localListId('https://other.example/credentials/status-list/did%3Arcw%3Alist-1')).toBeNull();
+      expect(service().localListId('https://other.example/credentials/status-list/did%3Arcw%3Alist-1')).toBe('did:rcw:list-1');
+    });
+  });
+
+  describe('listIdFromAddress', () => {
+    it.each([
+      ['a bare id', 'did:rcw:abc', 'did:rcw:abc'],
+      ['an encoded id under any host', 'https://a.example/credentials/status-list/did%3Arcw%3Aabc', 'did:rcw:abc'],
+      ['a custom base path', 'https://cdn.example/lists/v2/did%3Arcw%3Aabc', 'did:rcw:abc'],
+      ['a trailing slash', 'https://a.example/x/did%3Arcw%3Aabc/', 'did:rcw:abc'],
+      ['a query string', 'https://a.example/x/did%3Arcw%3Aabc?cache=1', 'did:rcw:abc'],
+      ['an encoded slash inside the id', 'https://a.example/x/a%2Fb', 'a/b'],
+    ])('%s', (_name, ref, id) => {
+      expect(listIdFromAddress(ref)).toBe(id);
+    });
+
+    it.each([['no path', 'https://a.example'], ['a malformed escape', 'https://a.example/x/%E0%A4%A']])('refuses %s', (_name, ref) => {
+      expect(listIdFromAddress(ref)).toBeNull();
+    });
+  });
+
+  describe('isForeignListAddress', () => {
+    afterEach(() => delete process.env.STATUS_LIST_BASE_URL);
+
+    it('a bare id is never foreign', () => {
+      expect(isForeignListAddress('did:rcw:abc', 'list')).toBe(false);
+    });
+
+    it('an address under the list base URL is ours, any other host is foreign', () => {
+      process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
+      expect(isForeignListAddress('https://issuer.example/credentials/status-list/x', 'list')).toBe(false);
+      expect(isForeignListAddress('https://other.example/credentials/status-list/x', 'list')).toBe(true);
+      expect(isForeignListAddress('https://issuer.example.evil.com/credentials/status-list/x', 'list')).toBe(true);
+    });
+
+    it('a token address under the public URL is ours, any other host is foreign', () => {
+      process.env.CREDENTIAL_SERVICE_PUBLIC_URL = 'https://issuer.example';
+      expect(isForeignListAddress('https://issuer.example/credentials/status-list/x/token', 'token')).toBe(false);
+      expect(isForeignListAddress('https://other.example/credentials/status-list/x/token', 'token')).toBe(true);
     });
   });
 });

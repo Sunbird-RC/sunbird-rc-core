@@ -19,7 +19,7 @@ import { RenderingUtilsService } from './utils/rendering.utils.service';
 import { CredentialFormatService } from './utils/credential-format.service';
 import { StatusListService } from './utils/status-list.service';
 import { StatusDetail, StatusResult } from './dto/verify-response.dto';
-import { listIdFromTokenUri } from './utils/status-list-uri';
+import { isForeignListAddress, listIdFromTokenUri } from './utils/status-list-uri';
 import { repairSignedList } from './utils/status-list-repair';
 import { createHash } from 'crypto';
 import { CredentialFormat } from './dto/issue-credential.dto';
@@ -578,12 +578,14 @@ export class CredentialsService implements OnModuleInit {
       listId = this.statusListService.localListId(ref);
     }
     if (!listId) return notChecked('REMOTE_LIST_NOT_SUPPORTED');
-    return {
-      purpose,
-      ...(await this.statusListService.checkBit(listId, index, purpose, (signed) =>
-        this.verifyStatusListCredential(signed, credentialIssuer)
-      )),
-    };
+    const checked = await this.statusListService.checkBit(listId, index, purpose, (signed) =>
+      this.verifyStatusListCredential(signed, credentialIssuer)
+    );
+    // an address outside this service whose list is not here is a list hosted elsewhere
+    if (checked.reason === 'STATUS_RETRIEVAL_ERROR' && isForeignListAddress(ref, entry?.type === 'TokenStatusListEntry' ? 'token' : 'list')) {
+      return notChecked('REMOTE_LIST_NOT_SUPPORTED');
+    }
+    return { purpose, ...checked };
   }
 
   async verifyStatusListCredential(signed: any, credentialIssuer?: string): Promise<string | null> {
