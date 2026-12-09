@@ -794,6 +794,31 @@ describe('CredentialsService — mocked unit branches', () => {
       expect(r.errors[0].code).toBe('ISSUER_KEY_UNRESOLVED');
     });
 
+    it('ldp: UNSUPPORTED_PROOF for an unknown Data Integrity cryptosuite', async () => {
+      const resolveDID = jest.fn().mockResolvedValue({
+        id: 'did:x:1',
+        verificationMethod: [{ id: 'did:x:1#k', type: 'Multikey' }],
+      });
+      const service = await makeService({ identityUtilsService: { resolveDID } });
+      const cred: any = {
+        issuer: 'did:x:1',
+        proof: { type: 'DataIntegrityProof', cryptosuite: 'bbs-2023', verificationMethod: 'did:x:1#k' },
+      };
+      const r: any = await service.verifyCredential(cred);
+      expect(r.errors).toEqual([{ message: "Cryptosuite 'bbs-2023' not supported", code: 'UNSUPPORTED_PROOF' }]);
+    });
+
+    it('ldp: UNSUPPORTED_PROOF for an unknown proof type', async () => {
+      const resolveDID = jest.fn().mockResolvedValue({
+        id: 'did:x:1',
+        verificationMethod: [{ id: 'did:x:1#k', type: 'Ed25519VerificationKey2020' }],
+      });
+      const service = await makeService({ identityUtilsService: { resolveDID } });
+      const cred: any = { issuer: 'did:x:1', proof: { type: 'NoSuchSignature2099', verificationMethod: 'did:x:1#k' } };
+      const r: any = await service.verifyCredential(cred);
+      expect(r.errors[0].code).toBe('UNSUPPORTED_PROOF');
+    });
+
     it('ldp: MALFORMED_CREDENTIAL when issuer or proof is missing', async () => {
       const service = await makeService();
       expect(((await service.verifyCredential({ proof: {} } as any)) as any).errors[0].code).toBe('MALFORMED_CREDENTIAL');

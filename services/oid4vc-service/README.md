@@ -757,6 +757,7 @@ must switch on `errorCode`, never parse `error`:
 | `NONCE_MISMATCH` | `nonce` or audience (`aud`/`domain`) does not match this request |
 | `CLAIMS_NOT_SATISFIED` | DCQL / PEX not satisfied, or no presentation for a query id |
 | `MALFORMED_CREDENTIAL` | unparseable / wrongly shaped `vp_token`, presentation_submission or credential |
+| `UNSUPPORTED_PROOF` | the credential's proof type, verification method type or Data Integrity cryptosuite is not supported |
 | `UNSUPPORTED_FORMAT` | e.g. `path_nested` on a non-VP-wrapping format |
 | `PRESENTATION_DECLINED` | wallet posted `error=access_denied` instead of a `vp_token` |
 

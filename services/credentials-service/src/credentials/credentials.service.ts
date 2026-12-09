@@ -36,7 +36,8 @@ import { verifyJsonWebSignature2020 } from './utils/jws2020.util';
 export type VerifyErrorCode =
   | 'MALFORMED_CREDENTIAL'
   | 'SIGNATURE_INVALID'
-  | 'ISSUER_KEY_UNRESOLVED';
+  | 'ISSUER_KEY_UNRESOLVED'
+  | 'UNSUPPORTED_PROOF';
 
 export interface VerifyErrorBody {
   message: string;
@@ -223,7 +224,10 @@ export class CredentialsService {
       if (!vm) {
         throw new VerifyError('issuer verification method not found in DID document', 'ISSUER_KEY_UNRESOLVED');
       }
-      const suite = await this.getSuite(vm, credToVerify?.proof?.type);
+      // An unsupported proof type, verification method type or cryptosuite is not a bad signature.
+      const suite = await this.getSuite(vm, credToVerify?.proof?.type, credToVerify?.proof?.cryptosuite).catch((e) => {
+        throw e instanceof NotFoundException ? new VerifyError(e.message, 'UNSUPPORTED_PROOF') : e;
+      });
       let results;
       if(credToVerify?.proof?.type === "RsaSignature2018") {
         this.map.vc._checkCredential({
