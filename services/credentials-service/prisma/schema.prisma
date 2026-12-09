@@ -45,6 +45,11 @@ model VerifiableCredentials {
   createdBy                String?
   updatedBy                String?
   tags                     String[]
+
+  @@index([statusListSynced])
+  @@index([suspensionListSynced])
+  @@index([statusListCredential, status])
+  @@index([suspensionListCredential])
 }
 
 model RevocationLists {
