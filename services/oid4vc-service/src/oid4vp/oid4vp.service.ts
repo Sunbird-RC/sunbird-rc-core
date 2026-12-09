@@ -680,9 +680,10 @@ export class Oid4vpService {
 
   private statusOf(verifyRes: any): 'OK' | 'NOT_CHECKED' {
     const c = verifyRes?.checks?.[0] ?? {};
-    if (c.status === 'FAILED' || c.revoked === 'NOK') throw new Error('embedded VC revoked or suspended');
-    if (c.status === 'OK') return 'OK';
-    if (c.status === 'NOT_CHECKED' && c.statusAccepted === true) return 'NOT_CHECKED';
+    const sc = verifyRes?.statusCheck ?? {};
+    if (sc.result === 'FAILED' || c.revoked === 'NOK') throw new Error('embedded VC revoked or suspended');
+    if (sc.result === 'OK') return 'OK';
+    if (sc.result === 'NOT_CHECKED' && sc.accepted === true) return 'NOT_CHECKED';
     throw new Error('embedded VC status could not be verified');
   }
 

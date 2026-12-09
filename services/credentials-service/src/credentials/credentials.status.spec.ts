@@ -61,7 +61,8 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
   it('OK when the list says not revoked', async () => {
     const { service } = build();
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ status: 'OK', statusAccepted: true, revoked: 'OK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'OK', statusPolicy: 'OK' });
+    expect(res.statusCheck).toMatchObject({ result: 'OK', accepted: true });
     expect(res.verified).toBe(true);
     expect(res.warnings).toBeUndefined();
   });
@@ -69,16 +70,17 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
   it('FAILED + revoked NOK when the bit is set', async () => {
     const { service } = build({ bit: { result: 'FAILED', reason: 'REVOKED' } });
     const res: any = await service.verifyCredential(SDJWT);
-    expect(res.checks[0]).toMatchObject({ status: 'FAILED', statusAccepted: false, revoked: 'NOK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'NOK', statusPolicy: 'NOK' });
+    expect(res.statusCheck).toMatchObject({ result: 'FAILED', accepted: false });
     expect(res.verified).toBe(false);
   });
 
   it('NOT_CHECKED is rejected by default when the list cannot be read', async () => {
     const { service } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0].status).toBe('NOT_CHECKED');
+    expect(res.statusCheck.result).toBe('NOT_CHECKED');
     expect(res.checks[0].revoked).toBeUndefined();
-    expect(res.checks[0].statusDetails).toEqual([
+    expect(res.statusCheck.details).toEqual([
       { purpose: 'revocation', result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' },
     ]);
     expect(res.verified).toBe(false);
@@ -91,7 +93,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' },
     });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0].status).toBe('NOT_CHECKED');
+    expect(res.statusCheck.result).toBe('NOT_CHECKED');
     expect(res.verified).toBe(true);
   });
 
@@ -99,7 +101,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     const { service, statusList } = build({ enabled: false });
     const res: any = await service.verifyCredential(JWT);
     expect(statusList.checkBit).not.toHaveBeenCalled();
-    expect(res.checks[0].statusDetails[0].reason).toBe('STATUS_DISABLED');
+    expect(res.statusCheck.details[0].reason).toBe('STATUS_DISABLED');
     expect(res.verified).toBe(false);
   });
 
@@ -110,7 +112,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       payload: { vc: { credentialStatus: { ...ENTRY, type: 'SomethingNew2030' } } },
     });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0].statusDetails[0].reason).toBe('UNSUPPORTED_TYPE');
+    expect(res.statusCheck.details[0].reason).toBe('UNSUPPORTED_TYPE');
     expect(res.verified).toBe(false);
   });
 
@@ -121,7 +123,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       payload: { vc: { credentialStatus: { ...ENTRY, revocationListIndex: 'abc' } } },
     });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0].statusDetails[0].reason).toBe('MALFORMED_VALUE_ERROR');
+    expect(res.statusCheck.details[0].reason).toBe('MALFORMED_VALUE_ERROR');
   });
 
   it('new BitstringStatusListEntry: looks up the local list behind its URL, with its purpose', async () => {
@@ -129,7 +131,8 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: { credentialStatus: BITSTRING_ENTRY } } });
     const res: any = await service.verifyCredential(JWT);
     expect(statusList.checkBit).toHaveBeenCalledWith('list-9', 42, 'revocation', expect.any(Function));
-    expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'NOK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'NOK' });
+    expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
   });
 
   it('entry pointing at another host is NOT_CHECKED/REMOTE_LIST_NOT_SUPPORTED, never fetched, rejected', async () => {
@@ -140,7 +143,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     });
     const res: any = await service.verifyCredential(JWT);
     expect(statusList.checkBit).not.toHaveBeenCalled();
-    expect(res.checks[0].statusDetails[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
+    expect(res.statusCheck.details[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
     expect(res.verified).toBe(false);
   });
 
@@ -151,7 +154,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       payload: { vc: { credentialStatus: { ...BITSTRING_ENTRY, statusListIndex: undefined } } },
     });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0].statusDetails[0].reason).toBe('MALFORMED_VALUE_ERROR');
+    expect(res.statusCheck.details[0].reason).toBe('MALFORMED_VALUE_ERROR');
   });
 
   it('several entries (e.g. revocation + suspension): any FAILED fails, any unchecked is NOT_CHECKED', async () => {
@@ -171,15 +174,16 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       .mockResolvedValueOnce({ result: 'OK' })
       .mockResolvedValueOnce({ result: 'FAILED', reason: 'REVOKED' });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0].status).toBe('FAILED');
-    expect(res.checks[0].statusDetails.map((d: any) => d.purpose)).toEqual(['revocation', 'suspension']);
+    expect(res.statusCheck.result).toBe('FAILED');
+    expect(res.statusCheck.details.map((d: any) => d.purpose)).toEqual(['revocation', 'suspension']);
   });
 
   it('no credentialStatus: NOT_CHECKED/NO_STATUS_ENTRY, accepted with a warning', async () => {
     const { service, identity } = build();
     identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: {} } });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ status: 'NOT_CHECKED', statusAccepted: true });
+    expect(res.checks[0]).toMatchObject({ statusPolicy: 'OK' });
+    expect(res.statusCheck).toMatchObject({ result: 'NOT_CHECKED', accepted: true });
     expect(res.checks[0].revoked).toBeUndefined();
     expect(res.verified).toBe(true);
     expect(res.warnings).toEqual(['status not checked: NO_STATUS_ENTRY']);
@@ -189,7 +193,7 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     const { service, statusList } = build();
     const res: any = await service.verifyCredential(MDOC);
     expect(statusList.checkBit).not.toHaveBeenCalled();
-    expect(res.checks[0].statusDetails[0]).toEqual({
+    expect(res.statusCheck.details[0]).toEqual({
       purpose: 'revocation',
       result: 'NOT_CHECKED',
       reason: 'UNSUPPORTED_FORMAT',
@@ -221,7 +225,8 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     it('REVOKED in the DB is FAILED even if the list could not be read', async () => {
       const { service } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
       const res: any = await service.verifyCredential(JWT, VCStatus.REVOKED);
-      expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'NOK' });
+      expect(res.checks[0]).toMatchObject({ revoked: 'NOK' });
+      expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
       expect(res.status).toBe('REVOKED');
       expect(res.verified).toBe(false);
     });
@@ -229,15 +234,16 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
     it('ISSUED in the DB never turns an unreadable list into OK: the list decides when there is an entry', async () => {
       const { service } = build({ bit: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
       const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
-      expect(res.checks[0].status).toBe('NOT_CHECKED');
-      expect(res.checks[0].statusDetails[0].reason).toBe('STATUS_RETRIEVAL_ERROR');
+      expect(res.statusCheck.result).toBe('NOT_CHECKED');
+      expect(res.statusCheck.details[0].reason).toBe('STATUS_RETRIEVAL_ERROR');
       expect(res.verified).toBe(false);
     });
 
     it('ISSUED in the DB changes nothing when the list says OK', async () => {
       const { service } = build();
       const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
-      expect(res.checks[0]).toMatchObject({ status: 'OK', revoked: 'OK' });
+      expect(res.checks[0]).toMatchObject({ revoked: 'OK' });
+      expect(res.statusCheck).toMatchObject({ result: 'OK' });
       expect(res.verified).toBe(true);
     });
 
@@ -246,8 +252,9 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: {} } });
       const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
       expect(statusList.checkBit).not.toHaveBeenCalled();
-      expect(res.checks[0]).toMatchObject({ status: 'OK', revoked: 'OK' });
-      expect(res.checks[0].statusDetails).toEqual([{ purpose: 'revocation', result: 'OK', reason: 'DB_STATE' }]);
+      expect(res.checks[0]).toMatchObject({ revoked: 'OK' });
+      expect(res.statusCheck).toMatchObject({ result: 'OK' });
+      expect(res.statusCheck.details).toEqual([{ purpose: 'revocation', result: 'OK', reason: 'DB_STATE' }]);
       expect(res.verified).toBe(true);
       expect(res.warnings).toBeUndefined();
     });
@@ -256,8 +263,9 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       const { service, identity } = build();
       identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: {} } });
       const res: any = await service.verifyCredential(JWT, VCStatus.REVOKED);
-      expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'NOK' });
-      expect(res.checks[0].statusDetails).toEqual([{ purpose: 'revocation', result: 'FAILED', reason: 'REVOKED' }]);
+      expect(res.checks[0]).toMatchObject({ revoked: 'NOK' });
+      expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
+      expect(res.statusCheck.details).toEqual([{ purpose: 'revocation', result: 'FAILED', reason: 'REVOKED' }]);
       expect(res.verified).toBe(false);
     });
 
@@ -265,22 +273,22 @@ describe('CredentialsService — tri-state status (JWT / SD-JWT / mdoc)', () => 
       const { service, identity } = build();
       identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: {} } });
       const res: any = await service.verifyCredential(JWT);
-      expect(res.checks[0].status).toBe('NOT_CHECKED');
+      expect(res.statusCheck.result).toBe('NOT_CHECKED');
       expect(res.checks[0].revoked).toBeUndefined();
     });
 
     it('mdoc verified by id uses the stored state; a presented mdoc is NOT_CHECKED', async () => {
       const { service } = build();
       const byId: any = await service.verifyCredential(MDOC, VCStatus.ISSUED);
-      expect(byId.checks[0].statusDetails[0]).toMatchObject({ result: 'OK', reason: 'DB_STATE' });
+      expect(byId.statusCheck.details[0]).toMatchObject({ result: 'OK', reason: 'DB_STATE' });
       const presented: any = await service.verifyCredential(MDOC);
-      expect(presented.checks[0].statusDetails[0]).toMatchObject({ result: 'NOT_CHECKED', reason: 'UNSUPPORTED_FORMAT' });
+      expect(presented.statusCheck.details[0]).toMatchObject({ result: 'NOT_CHECKED', reason: 'UNSUPPORTED_FORMAT' });
     });
 
     it('ISSUED in the DB but bit set on the list is still FAILED', async () => {
       const { service } = build({ bit: { result: 'FAILED', reason: 'REVOKED' } });
       const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
-      expect(res.checks[0].status).toBe('FAILED');
+      expect(res.statusCheck.result).toBe('FAILED');
     });
   });
 });
@@ -341,12 +349,14 @@ describe('CredentialsService — JSON-LD (ldp_vc) credential with credentialStat
 
     statusList.checkBit.mockResolvedValue({ result: 'OK' });
     const ok: any = await service.verifyCredential(vc);
-    expect(ok.checks[0]).toMatchObject({ proof: 'OK', status: 'OK' });
+    expect(ok.checks[0]).toMatchObject({ proof: 'OK' });
+    expect(ok.statusCheck).toMatchObject({ result: 'OK' });
     expect(ok.verified).toBe(true);
 
     statusList.checkBit.mockResolvedValue({ result: 'FAILED', reason: 'REVOKED' });
     const revoked: any = await service.verifyCredential(vc);
-    expect(revoked.checks[0]).toMatchObject({ proof: 'OK', status: 'FAILED', revoked: 'NOK' });
+    expect(revoked.checks[0]).toMatchObject({ proof: 'OK', revoked: 'NOK' });
+    expect(revoked.statusCheck).toMatchObject({ result: 'FAILED' });
     expect(revoked.verified).toBe(false);
   });
 
@@ -375,14 +385,15 @@ describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status
     identity.verifySdJwt.mockResolvedValue(sdJwt({ status: { status_list: { idx: 11, uri: URI } } }));
     const res: any = await service.verifyCredential(SDJWT);
     expect(statusList.checkBit).toHaveBeenCalledWith('did:rcw:list-5', 11, 'revocation', expect.any(Function));
-    expect(res.checks[0].status).toBe('OK');
+    expect(res.statusCheck.result).toBe('OK');
   });
 
   it('a revoked bit fails the credential', async () => {
     const { service, identity } = build({ bit: { result: 'FAILED', reason: 'REVOKED' } });
     identity.verifySdJwt.mockResolvedValue(sdJwt({ status: { status_list: { idx: 11, uri: URI } } }));
     const res: any = await service.verifyCredential(SDJWT);
-    expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'NOK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'NOK' });
+    expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
     expect(res.verified).toBe(false);
   });
 
@@ -410,7 +421,7 @@ describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status
     );
     const res: any = await service.verifyCredential(SDJWT);
     expect(statusList.checkBit).not.toHaveBeenCalled();
-    expect(res.checks[0].statusDetails[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
+    expect(res.statusCheck.details[0].reason).toBe('REMOTE_LIST_NOT_SUPPORTED');
     expect(res.verified).toBe(false);
   });
 
@@ -418,7 +429,7 @@ describe('CredentialsService — SD-JWT VC status.status_list (IETF Token Status
     const { service, identity } = build();
     identity.verifySdJwt.mockResolvedValue(sdJwt({ status: { status_list: { idx: 'x', uri: URI } } }));
     const res: any = await service.verifyCredential(SDJWT);
-    expect(res.checks[0].statusDetails[0].reason).toBe('MALFORMED_VALUE_ERROR');
+    expect(res.statusCheck.details[0].reason).toBe('MALFORMED_VALUE_ERROR');
   });
 
   it("the list is verified against the credential's own issuer (iss)", async () => {
@@ -443,7 +454,8 @@ describe('CredentialsService — validity dates', () => {
     const { service, identity } = build();
     identity.verifyJwt.mockResolvedValue(jwt({ nbf: inSeconds(3600) }));
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ proof: 'OK', status: 'OK', validFrom: 'NOK' });
+    expect(res.checks[0]).toMatchObject({ proof: 'OK', validFrom: 'NOK' });
+    expect(res.statusCheck).toMatchObject({ result: 'OK' });
     expect(res.verified).toBe(false);
   });
 

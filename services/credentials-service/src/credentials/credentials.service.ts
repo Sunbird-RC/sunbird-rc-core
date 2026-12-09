@@ -636,15 +636,14 @@ export class CredentialsService implements OnModuleInit {
         {
           ...(revoked && { revoked }),
           ...(suspended && { suspended }),
-          status: st.status,
-          statusAccepted: st.accepted,
-          statusDetails: st.details,
+          statusPolicy: st.accepted ? 'OK' : 'NOK',
           expired,
           validFrom,
           proof: proofOk ? 'OK' : 'NOK',
           ...extraChecks,
         },
       ],
+      statusCheck: { result: st.status, accepted: st.accepted, details: st.details },
       ...(st.warnings.length && { warnings: st.warnings }),
     };
   }

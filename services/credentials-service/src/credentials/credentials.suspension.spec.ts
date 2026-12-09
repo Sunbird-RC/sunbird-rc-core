@@ -314,15 +314,17 @@ describe('verification with a revocation entry and a suspension entry', () => {
       ['rev', 'revocation'],
       ['sus', 'suspension'],
     ]);
-    expect(res.checks[0]).toMatchObject({ status: 'OK', revoked: 'OK', suspended: 'OK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'OK', suspended: 'OK' });
+    expect(res.statusCheck).toMatchObject({ result: 'OK' });
     expect(res.verified).toBe(true);
   });
 
   it('suspension bit on: FAILED/SUSPENDED, revoked stays OK (it is suspended, not revoked)', async () => {
     const { service } = buildVerify({ sus: { result: 'FAILED', reason: 'SUSPENDED' } });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ status: 'FAILED', statusAccepted: false, revoked: 'OK', suspended: 'NOK' });
-    expect(res.checks[0].statusDetails).toEqual([
+    expect(res.checks[0]).toMatchObject({ revoked: 'OK', suspended: 'NOK', statusPolicy: 'NOK' });
+    expect(res.statusCheck).toMatchObject({ result: 'FAILED', accepted: false });
+    expect(res.statusCheck.details).toEqual([
       { purpose: 'revocation', result: 'OK' },
       { purpose: 'suspension', result: 'FAILED', reason: 'SUSPENDED' },
     ]);
@@ -332,14 +334,16 @@ describe('verification with a revocation entry and a suspension entry', () => {
   it('revocation bit on: FAILED/REVOKED, suspended stays OK', async () => {
     const { service } = buildVerify({ rev: { result: 'FAILED', reason: 'REVOKED' } });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'NOK', suspended: 'OK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'NOK', suspended: 'OK' });
+    expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
     expect(res.verified).toBe(false);
   });
 
   it('an unreadable suspension list is NOT_CHECKED and rejected: the credential promised that check', async () => {
     const { service } = buildVerify({ sus: { result: 'NOT_CHECKED', reason: 'STATUS_RETRIEVAL_ERROR' } });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ status: 'NOT_CHECKED', statusAccepted: false });
+    expect(res.checks[0]).toMatchObject({ statusPolicy: 'NOK' });
+    expect(res.statusCheck).toMatchObject({ result: 'NOT_CHECKED', accepted: false });
     expect(res.checks[0].suspended).toBeUndefined();
     expect(res.verified).toBe(false);
   });
@@ -348,7 +352,8 @@ describe('verification with a revocation entry and a suspension entry', () => {
     const { service, identity } = buildVerify({});
     identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: { credentialStatus: BOTH[0] } } });
     const res: any = await service.verifyCredential(JWT);
-    expect(res.checks[0]).toMatchObject({ status: 'OK', revoked: 'OK' });
+    expect(res.checks[0]).toMatchObject({ revoked: 'OK' });
+    expect(res.statusCheck).toMatchObject({ result: 'OK' });
     expect(res.checks[0].suspended).toBeUndefined();
     expect(res.verified).toBe(true);
   });
@@ -358,33 +363,35 @@ describe('verification with a revocation entry and a suspension entry', () => {
       const { service } = buildVerify({});
       const res: any = await service.verifyCredential(JWT, VCStatus.SUSPENDED);
       expect(res.status).toBe('SUSPENDED');
-      expect(res.checks[0]).toMatchObject({ status: 'FAILED', suspended: 'NOK', revoked: 'OK' });
+      expect(res.checks[0]).toMatchObject({ suspended: 'NOK', revoked: 'OK' });
+      expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
       expect(res.verified).toBe(false);
     });
 
     it('ISSUED in the database wins over a suspension bit still on (reinstated, list not caught up)', async () => {
       const { service } = buildVerify({ sus: { result: 'FAILED', reason: 'SUSPENDED' } });
       const res: any = await service.verifyCredential(JWT, VCStatus.ISSUED);
-      expect(res.checks[0]).toMatchObject({ status: 'OK', suspended: 'OK' });
+      expect(res.checks[0]).toMatchObject({ suspended: 'OK' });
+      expect(res.statusCheck).toMatchObject({ result: 'OK' });
     });
 
     it('REVOKED in the database still fails, whatever the suspension bit says', async () => {
       const { service } = buildVerify({});
       const res: any = await service.verifyCredential(JWT, VCStatus.REVOKED);
-      expect(res.checks[0].status).toBe('FAILED');
+      expect(res.statusCheck.result).toBe('FAILED');
     });
 
     it('verifying the credential itself (no stored state) still trusts the list', async () => {
       const { service } = buildVerify({ sus: { result: 'FAILED', reason: 'SUSPENDED' } });
       const res: any = await service.verifyCredential(JWT);
-      expect(res.checks[0].status).toBe('FAILED');
+      expect(res.statusCheck.result).toBe('FAILED');
     });
 
     it('with no status entry at all, SUSPENDED is a single FAILED/SUSPENDED detail', async () => {
       const { service, identity } = buildVerify({});
       identity.verifyJwt.mockResolvedValue({ verified: true, payload: { vc: {} } });
       const res: any = await service.verifyCredential(JWT, VCStatus.SUSPENDED);
-      expect(res.checks[0].statusDetails).toEqual([{ purpose: 'suspension', result: 'FAILED', reason: 'SUSPENDED' }]);
+      expect(res.statusCheck.details).toEqual([{ purpose: 'suspension', result: 'FAILED', reason: 'SUSPENDED' }]);
       expect(res.verified).toBe(false);
     });
   });
@@ -403,7 +410,8 @@ describe('verification with a revocation entry and a suspension entry', () => {
       const res: any = await service.verifyCredential(SDJWT);
       expect(statusList.checkBit).toHaveBeenCalledTimes(2);
       expect(statusList.checkBit.mock.calls.map((c: any[]) => c[2])).toEqual(['revocation', 'suspension']);
-      expect(res.checks[0]).toMatchObject({ status: 'FAILED', revoked: 'OK', suspended: 'NOK' });
+      expect(res.checks[0]).toMatchObject({ revoked: 'OK', suspended: 'NOK' });
+      expect(res.statusCheck).toMatchObject({ result: 'FAILED' });
     });
   });
 });
