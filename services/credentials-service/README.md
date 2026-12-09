@@ -91,7 +91,19 @@ A `credentialSubject` field with a name the service sets itself (`iss`, `iat`, `
 
 Steps: validate against the schema, create the credential's DID, reserve a status list position (when status is enabled), sign through identity-service, store, and return the result. For `ldp_vc` the response holds the signed JSON-LD credential. For the other formats `credential` is the compact string, ready for a wallet.
 
-With the status list on, a JSON-LD (`ldp_vc`) credential sent as VC 1.1 is issued as **VC Data Model 2.0**: the 2.0 context (`https://www.w3.org/ns/credentials/v2`) replaces the 1.1 one, and `issuanceDate` / `expirationDate` become `validFrom` / `validUntil`. The standard status entry (Bitstring Status List) is defined only in the 2.0 context, and JSON-LD signing fails on terms that are not defined. A credential that is already VC 2.0 is left as it is. A JWT credential (`jwt_vc_json`) keeps the version the caller sent, with its `issuanceDate` / `expirationDate`: a JWT is not JSON-LD processed, so the status entry needs no conversion. SD-JWT VC keeps its own data model and carries an IETF status reference instead. mdoc carries no status. With the status list off, nothing changes.
+With the status list on, a JSON-LD (`ldp_vc`) credential **must be VC Data Model 2.0**. The standard status entry (Bitstring Status List) is defined only in the 2.0 context, and JSON-LD signing fails on terms that are not defined. The service never rewrites a credential on its own:
+
+| Request | Result |
+|---|---|
+| `ldp_vc`, already VC 2.0 (the 2.0 context is in `@context`) | Issued as sent |
+| `ldp_vc`, VC 1.1 or no context | **Refused with a 400** that says to send VC 2.0 or ask the operator to set `STATUS_LIST_CREDENTIAL_VERSION=2.0`. Nothing is reserved or signed. |
+| `ldp_vc`, VC 1.1, with `STATUS_LIST_CREDENTIAL_VERSION=2.0` set | Converted: the 2.0 context replaces the 1.1 one, and `issuanceDate` / `expirationDate` become `validFrom` / `validUntil` |
+| `jwt_vc_json` | Keeps the version the caller sent, with its `issuanceDate` / `expirationDate`: a JWT is not JSON-LD processed, so the status entry needs no conversion |
+| SD-JWT VC | Unchanged. It has its own data model and carries an IETF status reference instead. |
+| mdoc | Carries no status |
+| Status list off | Nothing changes |
+
+`STATUS_LIST_CREDENTIAL_VERSION` is set by the operator who runs the deployment, once, for every caller. Only the value `2.0` has an effect. Callers that still send VC 1.1 JSON-LD, such as oid4vc-service for `ldp_vc`, need it set (or need to send VC 2.0) before the status list is turned on.
 
 ## Verifying credentials
 
@@ -323,6 +335,7 @@ Environment variables. `DATABASE_URL`, `IDENTITY_BASE_URL` and `SCHEMA_BASE_URL`
 | `QR_TYPE` | link | `W3C_VC` puts the whole credential in the QR code. Anything else puts a link to `/credentials/:id/verify`. |
 | `STATUS_LIST_ENABLED` | `false` | Embed a status entry when issuing and check it when verifying |
 | `STATUS_SUSPENSION_ENABLED` | `true` | Give every new credential a suspension entry. `false`: one entry, no suspension. Only has an effect when `STATUS_LIST_ENABLED=true` |
+| `STATUS_LIST_CREDENTIAL_VERSION` | none | `2.0` converts a VC 1.1 JSON-LD request to VC 2.0 when the status list is on. Unset, such a request is refused (see Issuing). Only has an effect when `STATUS_LIST_ENABLED=true`. |
 | `STATUS_LIST_BASE_URL` | `<CREDENTIAL_SERVICE_PUBLIC_URL>/credentials/status-list` when that is set | Where W3C status lists are published, used as given (the `CREDENTIAL_SERVICE_BASE_URL` fallback does not apply). With neither, the entry holds the list id, and only this service can resolve it. |
 | `STATUS_LIST_LENGTH` | `131072` | Positions per list (the W3C minimum). Applies to new lists only. |
 | `STATUS_LIST_MIN_LENGTH` | `131072` | Shortest Bitstring list a verifier accepts |

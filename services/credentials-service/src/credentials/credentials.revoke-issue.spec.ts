@@ -6,7 +6,8 @@ afterAll(async () => {
   await Promise.all(services.map((s) => s.init()));
 });
 
-const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true' }) => {
+const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true', STATUS_LIST_CREDENTIAL_VERSION: '2.0' }) => {
+  delete process.env.STATUS_LIST_CREDENTIAL_VERSION;
   Object.assign(process.env, env);
   const prisma = {
     verifiableCredentials: {
@@ -149,8 +150,9 @@ describe('CredentialsService.issueCredential', () => {
   describe('embedding the status entry', () => {
     const V1 = 'https://www.w3.org/2018/credentials/v1';
     const V2 = 'https://www.w3.org/ns/credentials/v2';
-    const run = async (credential: any, format?: string) => {
-      const b = build();
+    afterEach(() => delete process.env.STATUS_LIST_CREDENTIAL_VERSION);
+    const run = async (credential: any, format?: string, env: Record<string, string> = {}) => {
+      const b = build({ STATUS_LIST_ENABLED: 'true', ...env });
       b.statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });
       b.statusList.buildCredentialStatus.mockReturnValue({ type: 'BitstringStatusListEntry', statusListIndex: '3' });
       b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
@@ -170,8 +172,10 @@ describe('CredentialsService.issueCredential', () => {
       expirationDate: '2030-01-01T00:00:00Z',
     });
 
-    it('JSON-LD VC 1.1 with a status entry is issued as VC 2.0: 2.0 context, validFrom / validUntil', async () => {
-      const { signedInput, b } = await run(v11());
+    const convert = { STATUS_LIST_CREDENTIAL_VERSION: '2.0' };
+
+    it('JSON-LD VC 1.1 with a status entry is issued as VC 2.0 when the operator asked for it: 2.0 context, validFrom / validUntil', async () => {
+      const { signedInput, b } = await run(v11(), undefined, convert);
       expect(signedInput['@context']).toEqual([V2, 'https://example.org/contexts/edu/v1']);
       expect(signedInput.validFrom).toBe('2026-01-01T00:00:00Z');
       expect(signedInput.validUntil).toBe('2030-01-01T00:00:00Z');
@@ -191,6 +195,53 @@ describe('CredentialsService.issueCredential', () => {
       });
     });
 
+    describe('JSON-LD VC 1.1 with the status list on, and the operator has not asked for conversion', () => {
+      const refused = async (credential: any, env: Record<string, string> = {}) => {
+        const b = build({ STATUS_LIST_ENABLED: 'true', ...env });
+        const req = request();
+        req.credential = { ...req.credential, ...credential };
+        await expect(b.service.issueCredential(req)).rejects.toThrow(BadRequestException);
+        const message = await b.service.issueCredential(req).catch((e: any) => e.message);
+        expect(message).toContain('must be VC 2.0');
+        expect(message).toContain('STATUS_LIST_CREDENTIAL_VERSION=2.0');
+        // refused before a list position is reserved or anything is signed
+        expect(b.statusList.allocateIndex).not.toHaveBeenCalled();
+        expect(b.formatService.signInFormat).not.toHaveBeenCalled();
+        expect(b.prisma.verifiableCredentials.create).not.toHaveBeenCalled();
+      };
+
+      it('is refused with a 400 that says what to do, and nothing is reserved or signed', async () => {
+        await refused(v11());
+      });
+
+      it('a credential with no context at all is refused the same way', async () => {
+        await refused({ '@context': undefined, issuanceDate: '2026-01-01T00:00:00Z' });
+      });
+
+      it('any other value of the switch does not turn conversion on', async () => {
+        await refused(v11(), { STATUS_LIST_CREDENTIAL_VERSION: '1.1' });
+      });
+    });
+
+    it('a JSON-LD credential that is already VC 2.0 is issued untouched without the switch', async () => {
+      const { signedInput } = await run({ '@context': [V2], validFrom: '2026-02-02T00:00:00Z' });
+      expect(signedInput['@context']).toEqual([V2]);
+      expect(signedInput.validFrom).toBe('2026-02-02T00:00:00Z');
+    });
+
+    it('with the status list off a JSON-LD VC 1.1 credential is untouched and not refused', async () => {
+      const b = build({ STATUS_LIST_ENABLED: 'false' });
+      b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      b.prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+      const req = request();
+      req.credential = { ...req.credential, ...v11() };
+      await b.service.issueCredential(req);
+      const [signedInput] = b.formatService.signInFormat.mock.calls[0];
+      expect(signedInput['@context']).toEqual([V1, 'https://example.org/contexts/edu/v1']);
+      expect(signedInput.issuanceDate).toBe('2026-01-01T00:00:00Z');
+      expect(b.statusList.allocateIndex).not.toHaveBeenCalled();
+    });
+
     it('JWT VC keeps the caller\'s version: the 1.1 context and issuanceDate / expirationDate, with the status entry added', async () => {
       const { signedInput } = await run(v11(), 'jwt_vc_json');
       expect(signedInput['@context']).toEqual([V1, 'https://example.org/contexts/edu/v1']);
@@ -208,7 +259,7 @@ describe('CredentialsService.issueCredential', () => {
     });
 
     it('a credential with no 1.1 context gets the 2.0 context first', async () => {
-      const { signedInput } = await run({ '@context': ['https://example.org/c/v1'], issuanceDate: '2026-01-01T00:00:00Z' });
+      const { signedInput } = await run({ '@context': ['https://example.org/c/v1'], issuanceDate: '2026-01-01T00:00:00Z' }, undefined, convert);
       expect(signedInput['@context']).toEqual([V2, 'https://example.org/c/v1']);
     });
 
@@ -219,7 +270,7 @@ describe('CredentialsService.issueCredential', () => {
     });
 
     it('an explicit validFrom is not overwritten by issuanceDate', async () => {
-      const { signedInput } = await run({ '@context': [V1], issuanceDate: '2026-01-01T00:00:00Z', validFrom: '2026-03-03T00:00:00Z' });
+      const { signedInput } = await run({ '@context': [V1], issuanceDate: '2026-01-01T00:00:00Z', validFrom: '2026-03-03T00:00:00Z' }, undefined, convert);
       expect(signedInput.validFrom).toBe('2026-03-03T00:00:00Z');
     });
 

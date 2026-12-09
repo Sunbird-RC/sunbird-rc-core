@@ -65,6 +65,7 @@ export class CredentialsService implements OnModuleInit {
   private statusListEnabled = process.env.STATUS_LIST_ENABLED === 'true';
   private allowUncheckedStatus = process.env.ALLOW_UNCHECKED_STATUS === 'true';
   private suspensionEnabled = process.env.STATUS_SUSPENSION_ENABLED !== 'false';
+  private convertJsonLdToVc2 = process.env.STATUS_LIST_CREDENTIAL_VERSION === '2.0';
   private clockSkewMs = () =>
     (process.env.VERIFY_CLOCK_SKEW_SECONDS !== undefined ? Number(process.env.VERIFY_CLOCK_SKEW_SECONDS) : 300) * 1000;
   private trustedStatusIssuers = () =>
@@ -738,6 +739,10 @@ export class CredentialsService implements OnModuleInit {
     })
   }
 
+  private isVc2(cred: any): boolean {
+    return [].concat(cred['@context'] || []).includes(VC_V2);
+  }
+
   private upgradeToVc2(cred: any) {
     const ctx: any[] = [].concat(cred['@context'] || []);
     if (!ctx.includes(VC_V2)) {
@@ -809,6 +814,14 @@ export class CredentialsService implements OnModuleInit {
     let suspensionListCredential: string | undefined;
     let suspensionListIndex: number | undefined;
     if (this.statusListEnabled && format !== 'mso_mdoc') {
+      // The standard status entry is only defined in the VC 2.0 context, and JSON-LD signing fails on
+      // undefined terms. A VC 1.1 JSON-LD credential is converted only when the operator asked for it.
+      if (format === 'ldp_vc' && !this.convertJsonLdToVc2 && !this.isVc2(credInReq)) {
+        throw new BadRequestException(
+          `With the status list on, JSON-LD credentials must be VC 2.0. Send the VC 2.0 context (${VC_V2}), ` +
+            'or ask the operator to set STATUS_LIST_CREDENTIAL_VERSION=2.0 to convert VC 1.1 credentials.'
+        );
+      }
       try {
         const allocation = await this.statusListService.allocateIndex(issuerId);
         statusListCredential = allocation.statusListCredential;

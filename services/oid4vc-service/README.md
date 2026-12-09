@@ -907,6 +907,10 @@ content) for wallets to verify the template hasn't been tampered with. When
   to only the paths it needs.
 - **`STATUS_LIST_ENABLED=true`** on `credentials-service` if revocation
   should mean anything for OID4VP's `revocation` check.
+  oid4vc-service sends VC 1.1 for `ldp_vc` credentials, and with the status
+  list on credentials-service refuses VC 1.1 JSON-LD, so also set
+  `STATUS_LIST_CREDENTIAL_VERSION=2.0` on `credentials-service`. `jwt_vc_json`
+  and SD-JWT credentials are not affected.
 - **`CREDENTIAL_SERVICE_PUBLIC_URL=https://<your-domain>`** on
   `credentials-service`. Status list addresses signed into credentials use it,
   and external verifiers must be able to fetch `GET /credentials/status-list/...`
