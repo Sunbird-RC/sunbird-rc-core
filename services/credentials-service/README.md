@@ -386,15 +386,15 @@ make test          # integration run in containers (see below)
 
 - Most suites use mocks and need nothing running.
 - `credentials.service.spec.ts` is an **integration test**. It needs PostgreSQL, identity-service (with Vault) and credential-schema. Without them its tests fail with "Error generating DID". `make test` starts those services and runs it.
-- `status-list.db.spec.ts` runs against a real database and is skipped unless `STATUS_DB_TEST_URL` is set:
+- `status-list.db.spec.ts` and `status-list.suspension.db.spec.ts` run against a real database and are skipped unless `STATUS_DB_TEST_URL` is set:
 
   ```bash
   docker run -d --rm --name pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=vc -p 55432:5432 postgres:15
   DATABASE_URL=postgresql://postgres:pw@localhost:55432/vc yarn prisma migrate deploy
-  STATUS_DB_TEST_URL=postgresql://postgres:pw@localhost:55432/vc yarn test status-list.db
+  STATUS_DB_TEST_URL=postgresql://postgres:pw@localhost:55432/vc yarn test 'status-list.*db'
   ```
 
-  It covers concurrent revocations, random allocation, list rotation and legacy lists.
+  The first covers concurrent revocations, random allocation, list rotation and legacy lists. The second covers suspension and reinstatement, racing changes, the reason codes table and the order of the status history.
 
 ## Project layout
 
