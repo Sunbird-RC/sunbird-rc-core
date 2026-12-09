@@ -48,8 +48,8 @@ describe('rejecting disclosures the request did not ask for', () => {
     ],
   };
 
-  /** What extractCredentials() hands the matcher for an SD-JWT presentation. */
-  const presented = (disclosedNames: string[]) => [
+  /** What extractCredentials() hands the matcher for an SD-JWT presentation (top-level claims only). */
+  const presented = (names: string[]) => [
     {
       types: ['VerifiableCredential'],
       vct: 'https://issuer.example/school/vct/school-record-credential',
@@ -66,7 +66,7 @@ describe('rejecting disclosures the request did not ask for', () => {
         completionStatus: 'COMPLETED',
         percentage: 72,
       },
-      disclosedNames,
+      disclosedNames: names.map((name) => [name]),
     },
   ];
 
@@ -205,7 +205,7 @@ describe('rejecting disclosures the request did not ask for', () => {
           vct: 'v',
           format: 'vc+sd-jwt',
           claims: { iss: 'did:web:x', address: { city: 'Bengaluru' } },
-          disclosedNames: ['address'],
+          disclosedNames: [['address']],
         },
       ],
       { rejectUnrequestedDisclosures: true },
@@ -266,10 +266,10 @@ describe('rejecting disclosures the request did not ask for', () => {
           ['completionStatus', 'COMPLETED'],
         ]),
       );
-      expect(parsed.disclosedNames).toEqual(['learnerId', 'completionStatus']);
+      expect(parsed.disclosedNames).toEqual([['learnerId'], ['completionStatus']]);
       // Not the registered claims, and not the Key Binding JWT.
-      expect(parsed.disclosedNames).not.toContain('iss');
-      expect(parsed.disclosedNames).not.toContain('nonce');
+      expect(parsed.disclosedNames).not.toContainEqual(['iss']);
+      expect(parsed.disclosedNames).not.toContainEqual(['nonce']);
     });
 
     it('accepts exactly what was asked for, end to end', () => {
@@ -336,7 +336,7 @@ describe('rejecting disclosures the request did not ask for', () => {
     it('rebuilds nested and array claims and drops undisclosed array elements', () => {
       const parsed = extract(city, inEl);
       expect(parsed.claims).toEqual({ iss: 'did:web:issuer.example', vct: 'v', address: { country: 'IN', city: 'Pune' }, nationalities: ['IN'] });
-      expect(parsed.disclosedNames).toEqual(['address.city', 'nationalities.0']);
+      expect(parsed.disclosedNames).toEqual([['address', 'city'], ['nationalities', 0]]);
     });
 
     it('follows each digest once, so repeated references cannot make the walk exponential', () => {
@@ -357,7 +357,7 @@ describe('rejecting disclosures the request did not ask for', () => {
     });
 
     it('lists disclosed paths in the order the holder sent them', () => {
-      expect(extract(inEl, city).disclosedNames).toEqual(['nationalities.0', 'address.city']);
+      expect(extract(inEl, city).disclosedNames).toEqual([['nationalities', 0], ['address', 'city']]);
     });
 
     it('matches a request for a claim inside an object', () => {
@@ -388,6 +388,36 @@ describe('rejecting disclosures the request did not ask for', () => {
       const result = dcql.evaluate(query(['address', 'city']), [extract(city, inEl)], { rejectUnrequestedDisclosures: true });
       expect(result.satisfied).toBe(false);
       expect(result.reason).toMatch(/did not ask for: nationalities\.0$/);
+    });
+
+    it('does not mistake a top-level claim named "address.city" for the nested address.city', () => {
+      // Dot-joined, both paths read "address.city", so the literal one passed as requested.
+      const literal = b64(['s5', 'address.city', 'Mumbai']);
+      const nestedCity = b64(['s6', 'city', 'Pune']);
+      const presentation = [
+        `${b64({ alg: 'ES256', typ: 'vc+sd-jwt' })}.${b64({
+          iss: 'did:web:issuer.example',
+          vct: 'v',
+          address: { _sd: [digest(nestedCity)] },
+          _sd: [digest(literal)],
+          _sd_alg: 'sha-256',
+        })}.signature`,
+        nestedCity,
+        literal,
+        '',
+      ].join('~');
+      const service: any = Object.create(Oid4vpService.prototype);
+      const [parsed] = service.extractCredentials({ verifiableCredential: [presentation] });
+      expect(parsed.disclosedNames).toEqual([['address', 'city'], ['address.city']]);
+
+      const result = dcql.evaluate(
+        query(['address', 'city']),
+        [{ types: parsed.types, vct: parsed.vct, format: 'vc+sd-jwt', claims: parsed.claims, disclosedNames: parsed.disclosedNames }],
+        { rejectUnrequestedDisclosures: true },
+      );
+      expect(result.satisfied).toBe(false);
+      expect(result.reason).toMatch(/did not ask for: address\.city$/);
+      expect(result.reason).not.toContain('Mumbai');
     });
   });
 });

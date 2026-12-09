@@ -30,7 +30,7 @@ export class DcqlService {
       docType?: string;
       format: string;
       claims: Record<string, any>;
-      disclosedNames?: string[];
+      disclosedNames?: Array<Array<string | number>>;
     }>,
     options: { rejectUnrequestedDisclosures?: boolean } = {},
   ): { satisfied: boolean; matched: Record<string, any>; reason?: string } {
@@ -103,11 +103,14 @@ export class DcqlService {
       // claims: a query with no `claims` is asking for the whole credential, so
       // nothing a holder sends can exceed it.
       if (options.rejectUnrequestedDisclosures && requestedClaims.length && candidate.disclosedNames) {
-        // Compare dot-joined paths. A disclosure is asked for when it is the
-        // requested claim, lies inside it, or contains it: a request for
+        // Compare paths segment by segment. A disclosure is asked for when it is
+        // the requested claim, lies inside it, or contains it: a request for
         // ["address","city"] is satisfied by disclosing `address` whole or
-        // `address.city`, but not `address.zip`.
-        const asked = requestedClaims
+        // `city` inside it, but not `address.zip`. Dot-joined strings would also
+        // let through a top-level claim literally named `address.city`.
+        const startsWith = (path: Array<string | number>, prefix: Array<string | number>) =>
+          prefix.length <= path.length && prefix.every((seg, i) => String(seg) === String(path[i]));
+        const asked: Array<Array<string | number>> = requestedClaims
           .map((c: any) => (Array.isArray(c.path) ? c.path : []))
           .map((path: string[]) =>
             (candidate.format === 'jwt_vc_json' || candidate.format === 'ldp_vc') &&
@@ -115,11 +118,10 @@ export class DcqlService {
               ? path.slice(1)
               : path,
           )
-          .filter((path: string[]) => path.length)
-          .map((path: string[]) => path.join('.'));
-        const surplus = candidate.disclosedNames.filter(
-          (name) => !asked.some((a: string) => a === name || name.startsWith(`${a}.`) || a.startsWith(`${name}.`)),
-        );
+          .filter((path: string[]) => path.length);
+        const surplus = candidate.disclosedNames
+          .filter((name) => !asked.some((a) => startsWith(name, a) || startsWith(a, name)))
+          .map((name) => name.join('.'));
         if (surplus.length) {
           return {
             satisfied: false,

@@ -854,12 +854,13 @@ export class Oid4vpService {
   // digests in every `_sd` array and `{"...": digest}` array element at any depth
   // (RFC 9901 Section 7.1). Undisclosed array elements are dropped. Trust is not
   // decided here: credentials.verify() rejects digest mismatches. `disclosedNames`
-  // lists each disclosed claim's path, dot-joined (e.g. `address.city`,
-  // `nationalities.0`), in the order the holder sent them.
+  // lists each disclosed claim's path as segments (e.g. `['address', 'city']`,
+  // `['nationalities', 0]`), in the order the holder sent them. Not dot-joined:
+  // a claim named `address.city` and `city` inside `address` must stay distinct.
   private revealSdJwtClaims(
     payload: Record<string, any>,
     segments: string[],
-  ): { disclosed: Record<string, any>; disclosedNames: string[] } {
+  ): { disclosed: Record<string, any>; disclosedNames: Array<Array<string | number>> } {
     const byDigest = new Map<string, any[]>();
     const wireOrder: string[] = [];
     for (const d of segments.filter((p) => p.length > 0)) {
@@ -874,7 +875,7 @@ export class Oid4vpService {
       }
     }
 
-    const pathOf = new Map<string, string>();
+    const pathOf = new Map<string, Array<string | number>>();
     // Each digest is followed once. The token is not verified yet, so a crafted one
     // could reference the same disclosure many times and make the walk exponential.
     const take = (digest: string) => {
@@ -896,7 +897,7 @@ export class Oid4vpService {
         }
         const disclosure = take(digest);
         if (!disclosure || disclosure.length !== 2) continue;
-        pathOf.set(digest, [...path, out.length].join('.'));
+        pathOf.set(digest, [...path, out.length]);
         out.push(walk(disclosure[1], [...path, out.length]));
       }
       return out;
@@ -910,7 +911,7 @@ export class Oid4vpService {
         const disclosure = take(digest);
         if (!disclosure || disclosure.length !== 3 || typeof disclosure[1] !== 'string') continue;
         const [, name, value] = disclosure;
-        pathOf.set(digest, [...path, name].join('.'));
+        pathOf.set(digest, [...path, name]);
         set(out, name, walk(value, [...path, name]));
       }
       return out;
@@ -923,7 +924,7 @@ export class Oid4vpService {
 
     const disclosed = walk(payload, []);
     delete disclosed._sd_alg;
-    const disclosedNames = wireOrder.filter((d) => pathOf.has(d)).map((d) => pathOf.get(d) as string);
+    const disclosedNames = wireOrder.filter((d) => pathOf.has(d)).map((d) => pathOf.get(d) as Array<string | number>);
     return { disclosed, disclosedNames };
   }
 
@@ -936,8 +937,8 @@ export class Oid4vpService {
     format: string;
     claims: Record<string, any>;
     subjectId?: string;
-    // The claims the HOLDER chose to reveal, for SD-JWT only, as dot-joined
-    // paths (`learnerId`, `address.city`).
+    // The claims the HOLDER chose to reveal, for SD-JWT only, as path segments
+    // (`['learnerId']`, `['address', 'city']`).
     //
     // Kept separate from `claims` because `claims` is a merged view: the signed
     // payload's registered claims (iss, iat, sub, vct, cnf, ...) plus the
@@ -948,7 +949,7 @@ export class Oid4vpService {
     // Undefined for formats that have no selective disclosure, where the
     // question does not arise: an ldp_vc or jwt_vc_json credential carries all
     // of its claims by construction and the holder chose nothing.
-    disclosedNames?: string[];
+    disclosedNames?: Array<Array<string | number>>;
   }> {
     let list = vp.verifiableCredential || vp.verifiable_credential || [];
     if (!Array.isArray(list)) list = [list];
