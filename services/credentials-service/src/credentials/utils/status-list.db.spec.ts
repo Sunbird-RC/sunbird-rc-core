@@ -161,7 +161,7 @@ maybe('StatusListService against a real database', () => {
       expect(listId).toBe(statusListCredential);
       expect(await service.checkBit(listId, index, entry.statusPurpose)).toEqual({ result: 'FAILED', reason: 'REVOKED' });
 
-      const served: any = await service.getStatusListCredential(statusListCredential);
+      const served: any = (await service.getStatusListCredentialWithMeta(statusListCredential))?.signed;
       expect(served.id).toBe(entry.statusListCredential);
       expect(served.credentialSubject.encodedList.startsWith('uH4sI')).toBe(true);
     }, 60000);
@@ -241,7 +241,7 @@ maybe('StatusListService against a real database', () => {
 
     it('new lists carry a ttl and are signed with it', async () => {
       const { statusListCredential: listId } = await service.allocateIndex(`${issuer}-ttl`);
-      const list: any = await service.getStatusListCredential(listId);
+      const list: any = (await service.getStatusListCredentialWithMeta(listId))?.signed;
       expect(list.credentialSubject.ttl).toBe(300000);
     }, 60000);
   });

@@ -1140,14 +1140,6 @@ export class CredentialsService implements OnModuleInit {
     });
   }
 
-  // Serves the signed StatusList/RevocationList2020 credential so verifiers can
-  // check revocation without contacting the issuer's DB (P0.6).
-  async getStatusListCredential(id: string) {
-    const signed = await this.statusListService.getStatusListCredential(id);
-    if (!signed) throw new NotFoundException('Status list credential not found');
-    return signed;
-  }
-
   async getStatusListCredentialWithMeta(id: string) {
     const result = await this.statusListService.getStatusListCredentialWithMeta(id);
     if (!result) throw new NotFoundException('Status list credential not found');

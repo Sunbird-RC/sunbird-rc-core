@@ -406,7 +406,7 @@ describe('StatusListService — applyPendingRevocations', () => {
   });
 });
 
-describe('StatusListService — getStatusListCredential', () => {
+describe('StatusListService — getStatusListCredentialWithMeta', () => {
   it('returns signed credential when found', async () => {
     const prisma = {
       verifiableCredentials: {
@@ -414,8 +414,8 @@ describe('StatusListService — getStatusListCredential', () => {
       },
     };
     const service = new StatusListService(prisma as any, {} as any, {} as any);
-    const result = await service.getStatusListCredential('list-1');
-    expect(result).toEqual({ id: 'list-1', proof: {} });
+    const result = await service.getStatusListCredentialWithMeta('list-1');
+    expect(result?.signed).toEqual({ id: 'list-1', proof: {} });
   });
 
   it('returns null for a credential that is not a status list', async () => {
@@ -428,7 +428,7 @@ describe('StatusListService — getStatusListCredential', () => {
       },
     };
     const service = new StatusListService(prisma as any, {} as any, {} as any);
-    expect(await service.getStatusListCredential('cred-1')).toBeNull();
+    expect(await service.getStatusListCredentialWithMeta('cred-1')).toBeNull();
   });
 
   it('returns null when not found', async () => {
@@ -436,7 +436,7 @@ describe('StatusListService — getStatusListCredential', () => {
       verifiableCredentials: { findUnique: jest.fn().mockResolvedValue(null) },
     };
     const service = new StatusListService(prisma as any, {} as any, {} as any);
-    expect(await service.getStatusListCredential('nonexistent')).toBeNull();
+    expect(await service.getStatusListCredentialWithMeta('nonexistent')).toBeNull();
   });
 });
 
@@ -901,7 +901,7 @@ describe('StatusListService — the list is signed without a proof key, and serv
       },
     };
     const service = new StatusListService(prisma, {} as any, {} as any);
-    expect(((await service.getStatusListCredential('l')) as any)['@context']).toEqual([
+    expect(((await service.getStatusListCredentialWithMeta('l'))?.signed as any)['@context']).toEqual([
       'https://www.w3.org/ns/credentials/v2',
       'https://w3id.org/security/suites/ed25519-2020/v1',
     ]);
@@ -914,7 +914,6 @@ describe('StatusListService — the list is signed without a proof key, and serv
       },
     };
     const service = new StatusListService(prisma, {} as any, {} as any);
-    expect((await service.getStatusListCredential('l')) as any).toEqual({ id: 'l', proof: real });
     expect((await service.getStatusListCredentialWithMeta('l')).signed).toEqual({ id: 'l', proof: real });
   });
 });

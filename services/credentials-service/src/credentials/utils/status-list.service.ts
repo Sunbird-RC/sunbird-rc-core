@@ -424,12 +424,6 @@ export class StatusListService {
     return repairSignedList({ ...skeleton, ...signed });
   }
 
-  async getStatusListCredential(id: string) {
-    const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id } });
-    if (!listVc || !isStatusListVc(listVc)) return null;
-    return repairSignedList(listVc.signed as any);
-  }
-
   async getStatusListCredentialWithMeta(id: string) {
     const listVc = await this.prisma.verifiableCredentials.findUnique({ where: { id } });
     if (!listVc || !isStatusListVc(listVc)) return null;

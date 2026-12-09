@@ -37,17 +37,6 @@ export class RevocationList {
     return gzipSync(Buffer.from(this.bitstring.bits)).toString('base64url');
   }
 
-  encodeStatusList() {
-    const length = this.bitstring.length;
-    const bytes = new Uint8Array(Math.ceil(length / 8));
-    for (let i = 0; i < length; i++) {
-      if (this.bitstring.get(i)) {
-        bytes[i >> 3] |= 1 << (i & 7);
-      }
-    }
-    return deflateSync(Buffer.from(bytes)).toString('base64url');
-  }
-
   encodeStatusList2Bit(suspended: Iterable<number> = []) {
     const length = this.bitstring.length;
     const bytes = new Uint8Array(Math.ceil((length * 2) / 8));
