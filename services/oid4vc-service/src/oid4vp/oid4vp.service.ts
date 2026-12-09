@@ -680,7 +680,12 @@ export class Oid4vpService {
 
   private statusOf(verifyRes: any): 'OK' | 'NOT_CHECKED' {
     const c = verifyRes?.checks?.[0] ?? {};
-    const sc = verifyRes?.statusCheck ?? {};
+    const sc = verifyRes?.statusCheck;
+    if (sc === undefined) {
+      // credentials-service from before statusCheck existed: its only status signal is `revoked`
+      if (c.revoked === 'NOK') throw new Error('embedded VC revoked');
+      return c.revoked === 'OK' ? 'OK' : 'NOT_CHECKED';
+    }
     if (sc.result === 'FAILED' || c.revoked === 'NOK') throw new Error('embedded VC revoked or suspended');
     if (sc.result === 'OK') return 'OK';
     if (sc.result === 'NOT_CHECKED' && sc.accepted === true) return 'NOT_CHECKED';

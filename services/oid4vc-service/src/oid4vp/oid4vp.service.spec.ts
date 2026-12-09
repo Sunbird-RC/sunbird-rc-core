@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import * as bs58 from 'bs58';
 // oid4vp.service.ts transitively imports @auth0/mdl (via mdoc-presentation.util.ts)
 // for the mso_mdoc presentation path, which this suite doesn't exercise.
@@ -455,21 +457,43 @@ describe('Oid4vpService — submitResponse', () => {
       );
     });
 
-    it('rejects when the credentials-service reply has no status at all (never assume OK)', async () => {
-      const service = makeService();
-      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
-      const vp = {
-        holder: 'did:rcw:holder-1',
-        proof: {},
-        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+    describe('a credentials-service from before statusCheck existed (v2.1.1, or during a rolling upgrade)', () => {
+      // real responses captured from the v2.1.1 service
+      const v211 = JSON.parse(readFileSync(join(__dirname, 'fixtures/credentials-service-v2.1.1-verify.json'), 'utf8'));
+      const run = async (reply: any) => {
+        const service = makeService();
+        const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
+        const vp = {
+          holder: 'did:rcw:holder-1',
+          proof: {},
+          verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+        };
+        credentials.verify.mockResolvedValue(reply);
+        dcql.evaluate.mockReturnValue({ satisfied: true, matched: { c: {} } });
+        return { service, state, key, vp };
       };
-      credentials.verify
-        .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } })
-        .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] });
-      await expectForbidden(
-        service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
-        'embedded VC status could not be verified',
-      );
+
+      it('rejects a revoked credential, using the old revoked flag', async () => {
+        const { service, state, vp } = await run(v211.revokedWithStatusEntry);
+        await expectForbidden(service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }), 'embedded VC revoked');
+      });
+
+      it('accepts a credential the old service reports as not revoked, and reports revocation OK', async () => {
+        const { service, state, key, vp } = await run(v211.validWithStatusEntry);
+        await service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) });
+        expect((await store.get<any>(key)).result.checks.revocation).toBe('OK');
+      });
+
+      it('accepts a credential with no status entry (no revoked flag), but reports NOT_CHECKED, never OK', async () => {
+        const { service, state, key, vp } = await run(v211.noStatusEntry);
+        await service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) });
+        expect((await store.get<any>(key)).result.checks.revocation).toBe('NOT_CHECKED');
+      });
+
+      it('still rejects a bad signature', async () => {
+        const { service, state, vp } = await run({ checks: [{ ...v211.validWithStatusEntry.checks[0], proof: 'NOK' }] });
+        await expect(service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) })).rejects.toBeDefined();
+      });
     });
 
     it('rejects on holder-binding mismatch (subject id differs from the VP holder)', async () => {

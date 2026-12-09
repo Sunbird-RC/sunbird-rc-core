@@ -275,6 +275,7 @@ credential's status, and `NOT_CHECKED` when the credential has no status
 mechanism (every mdoc) or its unchecked status was accepted. A credential
 that is revoked or suspended, or whose declared status could not be checked,
 is rejected (403) unless credentials-service has `ALLOW_UNCHECKED_STATUS=true`.
+A credentials-service from before `statusCheck` existed (v2.1.1, for example during a rolling upgrade) is still understood: its `revoked` flag decides. `NOK` rejects, `OK` passes, and a credential with no status entry passes as `NOT_CHECKED`.
 Together they show that (a) the presenter controls the holder/device key,
 (b) the presented VC(s) are genuine and bound to that same holder, and (c) the
 disclosed claims satisfy exactly what the verifier asked for via DCQL.
