@@ -41,6 +41,8 @@ import { LEGACY_DELETE_REASON, NOTE_MAX_LENGTH, STATUS_ACTIONS, StatusAction } f
 const VC_V1 = 'https://www.w3.org/2018/credentials/v1';
 const VC_V2 = 'https://www.w3.org/ns/credentials/v2';
 const NOTHING_PROMISED = ['NO_STATUS_ENTRY', 'UNSUPPORTED_FORMAT'];
+// A revoke that loses a race with another status change reads again and tries again this many times.
+const REVOKE_ATTEMPTS = 3;
 export const STATUS_HISTORY_ORDER = [{ createdAt: 'asc' as const }, { seq: 'asc' as const }];
 
 
@@ -935,35 +937,7 @@ export class CredentialsService implements OnModuleInit {
 
   private async revokeWithPrevious(id: string, reasonCode: string, note: string | null) {
     try {
-      const before = await this.prisma.verifiableCredentials.findUnique({
-        where: { id },
-        select: { status: true },
-      });
-      if (!before) throw new NotFoundException('Credential not found');
-      const [credential] = await this.prisma.$transaction([
-        this.prisma.verifiableCredentials.update({
-          where: { id: id },
-          data: {
-            status: 'REVOKED',
-            statusListSynced: false,
-            updated_at: new Date(),
-          },
-        }),
-        ...(before.status !== VCStatus.REVOKED
-          ? [
-            this.prisma.credentialStatusEvents.create({
-              data: {
-                credentialId: id,
-                action: 'REVOKE',
-                fromStatus: before.status,
-                toStatus: VCStatus.REVOKED,
-                reasonCode,
-                note,
-              },
-            }),
-          ]
-          : []),
-      ]);
+      const { credential, previousStatus } = await this.revokeInTransaction(id, reasonCode, note);
       if (
         this.statusListEnabled &&
         credential.statusListCredential != null &&
@@ -975,12 +949,46 @@ export class CredentialsService implements OnModuleInit {
           this.logger.error('Error updating status list on revoke; worker will retry', err);
         }
       }
-      return { credential, previousStatus: before.status };
+      return { credential, previousStatus };
     } catch (err) {
       this.logger.error('Error revoking/soft deleting the credential: ', err);
       if (err instanceof HttpException && err.getStatus() < 500) throw err;
       throw new InternalServerErrorException('Error deleting the credential.');
     }
+  }
+
+  // The status is read and changed inside one transaction, and the change only applies while the
+  // status is still the one that was read. A suspend or revoke that gets in between makes the update
+  // match nothing: read again and retry, so the history row always names the status really replaced.
+  private async revokeInTransaction(id: string, reasonCode: string, note: string | null) {
+    for (let attempt = 0; attempt < REVOKE_ATTEMPTS; attempt++) {
+      const done = await this.prisma.$transaction(async (tx) => {
+        const before = await tx.verifiableCredentials.findUnique({ where: { id } });
+        if (!before) throw new NotFoundException('Credential not found');
+        // already revoked: nothing to write and no history row
+        if (before.status === VCStatus.REVOKED) return { credential: before, previousStatus: before.status };
+
+        const changed = await tx.verifiableCredentials.updateMany({
+          where: { id, status: before.status },
+          data: { status: VCStatus.REVOKED, statusListSynced: false, updated_at: new Date() },
+        });
+        if (changed.count !== 1) return undefined;
+        await tx.credentialStatusEvents.create({
+          data: {
+            credentialId: id,
+            action: 'REVOKE',
+            fromStatus: before.status,
+            toStatus: VCStatus.REVOKED,
+            reasonCode,
+            note,
+          },
+        });
+        const credential = await tx.verifiableCredentials.findUnique({ where: { id } });
+        return { credential: credential ?? { ...before, status: VCStatus.REVOKED }, previousStatus: before.status };
+      });
+      if (done) return done;
+    }
+    throw new ConflictException('The credential kept changing while it was being revoked; try again.');
   }
 
   async getStatusReasons(action?: string) {

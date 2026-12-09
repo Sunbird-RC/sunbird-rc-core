@@ -267,6 +267,8 @@ A suspended credential is paused, not cancelled. Each issuer has a second list w
 | `reinstate` | `SUSPENDED` | `ISSUED`. The same credential verifies again |
 | `revoke` | any state (an already revoked credential: no change, no new history entry) | `REVOKED`, permanent. Suspend and reinstate are then refused (409) |
 
+A revoke reads the status and changes it in one transaction, and only while the status is still the one it read. If a suspend or another revoke gets in first, it reads again and retries (3 tries, then 409), so every history entry names the status that was really replaced and a revoke made twice at once leaves one entry.
+
 - `reasonCode` is required and must be an active code for that action (400 otherwise, and the message lists them). `note` is optional free text up to 500 characters; do not enter personal data. Both are trimmed, and a blank `note` is stored as empty. Each change is stored in `CredentialStatusEvents` in the same transaction as the state change.
 
 The codes live in the `StatusReasons` table, not in the code. The migration seeds the ones below; the front end reads the current list from `GET /credentials/status-reasons`. To add a code, insert a row. To retire one, set `active` to false: it is refused at once, and history rows that used it keep it (there is no foreign key). `sortOrder` sets the display order. No deployment is needed.
@@ -313,6 +315,7 @@ Run the migrations (`prisma migrate deploy`). Nothing else is required.
 | `status_list_random_allocation` | Adds `latestListFormat` (default `RevocationList2020`) and `latestListLength` (default 100000) to `RevocationLists`. Creates `StatusListAllocations` |
 | `status_suspension` | Adds `SUSPENDED` to `VCStatus` and the suspension columns. Makes `RevocationLists` unique per `(issuer, purpose)`. Creates `CredentialStatusEvents` and `StatusReasons` (seeded) |
 | `status_events_seq` | Adds `CredentialStatusEvents.seq`, which orders changes made in the same millisecond |
+| `status_indexes` | Indexes on `VerifiableCredentials` for the sync worker (`statusListSynced`, `suspensionListSynced`) and for the lookups by list (`statusListCredential` + `status`, `suspensionListCredential`) |
 
 - New credentials get the new entry, and the issuer's next allocation starts a new Bitstring list.
 - JSON-LD and JWT credentials issued with a status entry are now VC 2.0 (see Issuing). Earlier credentials stay as they were.

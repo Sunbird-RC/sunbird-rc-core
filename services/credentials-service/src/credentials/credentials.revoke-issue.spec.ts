@@ -1,4 +1,4 @@
-import { BadRequestException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { CredentialsService } from './credentials.service';
 
 const services: CredentialsService[] = [];
@@ -6,22 +6,25 @@ afterAll(async () => {
   await Promise.all(services.map((s) => s.init()));
 });
 
+const stored = (status = 'ISSUED') => ({
+  id: 'c1',
+  issuer: 'did:i',
+  status,
+  statusListCredential: 'list-1',
+  statusListIndex: 7,
+});
+
 const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true', STATUS_LIST_CREDENTIAL_VERSION: '2.0' }) => {
   delete process.env.STATUS_LIST_CREDENTIAL_VERSION;
   Object.assign(process.env, env);
-  const prisma = {
+  const prisma: any = {
     verifiableCredentials: {
-      update: jest.fn().mockResolvedValue({
-        id: 'c1',
-        issuer: 'did:i',
-        statusListCredential: 'list-1',
-        statusListIndex: 7,
-      }),
-      findUnique: jest.fn().mockResolvedValue({ status: 'ISSUED' }),
+      findUnique: jest.fn().mockResolvedValue(stored()),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       create: jest.fn(),
     },
     credentialStatusEvents: { create: jest.fn().mockResolvedValue({}) },
-    $transaction: jest.fn((ops: any[]) => Promise.all(ops)),
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   const statusList = {
     applyPendingRevocations: jest.fn().mockResolvedValue(1),
@@ -52,8 +55,8 @@ describe('CredentialsService.deleteCredential', () => {
   it('marks the credential REVOKED and pending (statusListSynced=false), then applies it to its list', async () => {
     const { service, prisma, statusList } = build();
     await service.deleteCredential('c1');
-    expect(prisma.verifiableCredentials.update).toHaveBeenCalledWith({
-      where: { id: 'c1' },
+    expect(prisma.verifiableCredentials.updateMany).toHaveBeenCalledWith({
+      where: { id: 'c1', status: 'ISSUED' },
       data: { status: 'REVOKED', statusListSynced: false, updated_at: expect.any(Date) },
     });
     expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
@@ -76,7 +79,7 @@ describe('CredentialsService.deleteCredential', () => {
 
   it('revoking a SUSPENDED credential works and records where it came from', async () => {
     const { service, prisma } = build();
-    prisma.verifiableCredentials.findUnique.mockResolvedValue({ status: 'SUSPENDED' });
+    prisma.verifiableCredentials.findUnique.mockResolvedValue(stored('SUSPENDED'));
     await service.deleteCredential('c1');
     expect(prisma.credentialStatusEvents.create.mock.calls[0][0].data).toMatchObject({
       fromStatus: 'SUSPENDED',
@@ -87,8 +90,9 @@ describe('CredentialsService.deleteCredential', () => {
 
   it('revoking an already revoked credential changes nothing and adds no history, but still retries the list', async () => {
     const { service, prisma, statusList } = build();
-    prisma.verifiableCredentials.findUnique.mockResolvedValue({ status: 'REVOKED' });
+    prisma.verifiableCredentials.findUnique.mockResolvedValue(stored('REVOKED'));
     await service.deleteCredential('c1');
+    expect(prisma.verifiableCredentials.updateMany).not.toHaveBeenCalled();
     expect(prisma.credentialStatusEvents.create).not.toHaveBeenCalled();
     expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
   });
@@ -97,6 +101,56 @@ describe('CredentialsService.deleteCredential', () => {
     const { service, prisma } = build();
     prisma.verifiableCredentials.findUnique.mockResolvedValue(null);
     await expect(service.deleteCredential('nope')).rejects.toThrow(NotFoundException);
+  });
+
+  describe('a concurrent status change', () => {
+    it('reads the status and changes it in one transaction, and the history row is written in that transaction too', async () => {
+      const { service, prisma } = build();
+      await service.deleteCredential('c1');
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.verifiableCredentials.findUnique).toHaveBeenCalled();
+      expect(prisma.credentialStatusEvents.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a suspend that lands first: reads again and records SUSPENDED as the status that was replaced, not ISSUED', async () => {
+      const { service, prisma } = build();
+      prisma.verifiableCredentials.findUnique
+        .mockResolvedValueOnce(stored('ISSUED')) // first try: read
+        .mockResolvedValueOnce(stored('SUSPENDED')) // second try: read again
+        .mockResolvedValueOnce(stored('REVOKED')); // after the update
+      prisma.verifiableCredentials.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+      const res = await service.deleteCredential('c1');
+      expect(prisma.verifiableCredentials.updateMany.mock.calls.map((c: any[]) => c[0].where.status)).toEqual(['ISSUED', 'SUSPENDED']);
+      expect(prisma.credentialStatusEvents.create).toHaveBeenCalledTimes(1);
+      expect(prisma.credentialStatusEvents.create.mock.calls[0][0].data).toMatchObject({ fromStatus: 'SUSPENDED', toStatus: 'REVOKED' });
+      expect(res).toMatchObject({ status: 'REVOKED' });
+    });
+
+    it('another revoke that lands first: no second history row', async () => {
+      const { service, prisma, statusList } = build();
+      prisma.verifiableCredentials.findUnique
+        .mockResolvedValueOnce(stored('ISSUED'))
+        .mockResolvedValueOnce(stored('REVOKED'));
+      prisma.verifiableCredentials.updateMany.mockResolvedValueOnce({ count: 0 });
+      await service.deleteCredential('c1');
+      expect(prisma.credentialStatusEvents.create).not.toHaveBeenCalled();
+      expect(statusList.applyPendingRevocations).toHaveBeenCalledWith('list-1');
+    });
+
+    it('a credential that keeps changing: gives up after 3 tries with a 409, and writes no history', async () => {
+      const { service, prisma } = build();
+      prisma.verifiableCredentials.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.deleteCredential('c1')).rejects.toThrow(ConflictException);
+      expect(prisma.verifiableCredentials.updateMany).toHaveBeenCalledTimes(3);
+      expect(prisma.credentialStatusEvents.create).not.toHaveBeenCalled();
+    });
+
+    it('a failure while writing the history rolls the revoke back and is a 500', async () => {
+      const { service, prisma, statusList } = build();
+      prisma.credentialStatusEvents.create.mockRejectedValue(new Error('db down'));
+      await expect(service.deleteCredential('c1')).rejects.toThrow(InternalServerErrorException);
+      expect(statusList.applyPendingRevocations).not.toHaveBeenCalled();
+    });
   });
 
   it('still succeeds when the list update fails: the DB revocation stands and stays pending for the worker', async () => {
