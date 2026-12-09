@@ -28,6 +28,7 @@ const build = (env: Record<string, string> = { STATUS_LIST_ENABLED: 'true', STAT
   };
   const statusList = {
     applyPendingRevocations: jest.fn().mockResolvedValue(1),
+    releaseIndex: jest.fn().mockResolvedValue(undefined),
     allocateIndex: jest.fn(),
     buildCredentialStatus: jest.fn(),
   };
@@ -181,6 +182,84 @@ describe('CredentialsService.issueCredential', () => {
     await expect(service.issueCredential(request())).rejects.toThrow(InternalServerErrorException);
     expect(formatService.signInFormat).not.toHaveBeenCalled();
     expect(prisma.verifiableCredentials.create).not.toHaveBeenCalled();
+  });
+
+  describe('positions reserved for a credential that is not issued', () => {
+    const reserve = (b: ReturnType<typeof build>) => {
+      b.statusList.allocateIndex
+        .mockResolvedValueOnce({ statusListCredential: 'rev-list', index: 11 })
+        .mockResolvedValueOnce({ statusListCredential: 'sus-list', index: 22 });
+      b.statusList.buildCredentialStatus.mockImplementation((list: string, index: number, purpose = 'revocation') => ({ statusPurpose: purpose, list, index }));
+    };
+    const v2 = () => {
+      const r = request();
+      r.credential['@context'] = ['https://www.w3.org/ns/credentials/v2'];
+      return r;
+    };
+    afterEach(() => delete process.env.STATUS_SUSPENSION_ENABLED);
+
+    it('a signing failure gives back both positions', async () => {
+      const b = build();
+      reserve(b);
+      b.formatService.signInFormat.mockRejectedValue(new Error('identity down'));
+      await expect(b.service.issueCredential(v2())).rejects.toThrow(InternalServerErrorException);
+      expect(b.statusList.releaseIndex.mock.calls).toEqual([
+        ['rev-list', 11, 'did:i', 'revocation'],
+        ['sus-list', 22, 'did:i', 'suspension'],
+      ]);
+    });
+
+    it('a request the signer refuses (400) gives them back too, and is still a 400', async () => {
+      const b = build();
+      reserve(b);
+      b.formatService.signInFormat.mockRejectedValue(new BadRequestException('reserved claim name'));
+      await expect(b.service.issueCredential(v2())).rejects.toThrow(BadRequestException);
+      expect(b.statusList.releaseIndex).toHaveBeenCalledTimes(2);
+    });
+
+    it('a failure while saving gives them back, and the original error is the one thrown', async () => {
+      const b = build();
+      reserve(b);
+      b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      const dbError = new Error('insert failed');
+      b.prisma.verifiableCredentials.create.mockRejectedValue(dbError);
+      await expect(b.service.issueCredential(v2())).rejects.toBe(dbError);
+      expect(b.statusList.releaseIndex).toHaveBeenCalledTimes(2);
+    });
+
+    it('when the suspension position cannot be reserved, the revocation position is given back', async () => {
+      const b = build();
+      b.statusList.allocateIndex.mockResolvedValueOnce({ statusListCredential: 'rev-list', index: 11 }).mockRejectedValueOnce(new Error('db down'));
+      b.statusList.buildCredentialStatus.mockReturnValue({});
+      await expect(b.service.issueCredential(v2())).rejects.toThrow(InternalServerErrorException);
+      expect(b.statusList.releaseIndex.mock.calls).toEqual([['rev-list', 11, 'did:i', 'revocation']]);
+      expect(b.formatService.signInFormat).not.toHaveBeenCalled();
+    });
+
+    it('with suspension off only the one position exists to give back', async () => {
+      const b = build({ STATUS_LIST_ENABLED: 'true', STATUS_LIST_CREDENTIAL_VERSION: '2.0', STATUS_SUSPENSION_ENABLED: 'false' });
+      reserve(b);
+      b.formatService.signInFormat.mockRejectedValue(new Error('identity down'));
+      await expect(b.service.issueCredential(v2())).rejects.toThrow(InternalServerErrorException);
+      expect(b.statusList.releaseIndex.mock.calls).toEqual([['rev-list', 11, 'did:i', 'revocation']]);
+    });
+
+    it('a failing release never hides the real error', async () => {
+      const b = build();
+      reserve(b);
+      b.statusList.releaseIndex.mockRejectedValue(new Error('release failed'));
+      b.formatService.signInFormat.mockRejectedValue(new BadRequestException('reserved claim name'));
+      await expect(b.service.issueCredential(v2())).rejects.toThrow('reserved claim name');
+    });
+
+    it('nothing is given back when the credential is issued', async () => {
+      const b = build();
+      reserve(b);
+      b.formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      b.prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+      await b.service.issueCredential(v2());
+      expect(b.statusList.releaseIndex).not.toHaveBeenCalled();
+    });
   });
 
   describe('errors from signing', () => {

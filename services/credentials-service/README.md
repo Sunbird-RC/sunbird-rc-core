@@ -303,7 +303,7 @@ The background worker (only when `STATUS_LIST_ENABLED=true`) runs two jobs:
 
 ### Positions are random
 
-Positions are chosen at random and reserved in the `StatusListAllocations` table, so two credentials never share one and a position does not reveal when a credential was issued. Taking a slot (the counter) and reserving the position happen in **one database transaction**, so a failure cannot use up a slot without a position. A list is retired when `STATUS_LIST_FILL_LIMIT` of it has been handed out, and a new list is started. Issuance **fails** (500, `Problem allocating status list index`) if a position cannot be reserved, rather than issuing a credential that cannot be revoked.
+Positions are chosen at random and reserved in the `StatusListAllocations` table, so two credentials never share one and a position does not reveal when a credential was issued. Taking a slot (the counter) and reserving the position happen in **one database transaction**, so a failure cannot use up a slot without a position. A list is retired when `STATUS_LIST_FILL_LIMIT` of it has been handed out, and a new list is started. Issuance **fails** (500, `Problem allocating status list index`) if a position cannot be reserved, rather than issuing a credential that cannot be revoked. A position is reserved before signing, so if signing or storing fails it is given back (the reservation and the count) and does not use up the list. A position that a stored credential already holds is never given back, so a failed insert that was in fact committed cannot cause two credentials to share a position. If giving it back fails, the position stays used and a warning is logged.
 
 ### Upgrading from RevocationList2020
 

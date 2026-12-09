@@ -167,6 +167,68 @@ maybe('StatusListService against a real database', () => {
     }, 60000);
   });
 
+  describe('releasing a reserved position', () => {
+    const counter = async (who: string, purpose = 'revocation') =>
+      (await prisma.revocationLists.findUnique({ where: { issuer_purpose: { issuer: who, purpose } } }))!.lastCredentialIdx;
+    const taken = (listId: string, idx: number) => prisma.statusListAllocations.count({ where: { listId, idx } });
+
+    it('gives back the position and the count of a credential that was never issued', async () => {
+      const who = `${issuer}-release`;
+      const { statusListCredential: listId, index } = await service.allocateIndex(who);
+      expect(await counter(who)).toBe(1);
+      expect(await taken(listId, index)).toBe(1);
+
+      await service.releaseIndex(listId, index, who);
+      expect(await taken(listId, index)).toBe(0);
+      expect(await counter(who)).toBe(0);
+    });
+
+    it('releasing twice gives back only once', async () => {
+      const who = `${issuer}-release-twice`;
+      const a = await service.allocateIndex(who);
+      await service.allocateIndex(who);
+      expect(await counter(who)).toBe(2);
+      await service.releaseIndex(a.statusListCredential, a.index, who);
+      await service.releaseIndex(a.statusListCredential, a.index, who);
+      expect(await counter(who)).toBe(1);
+    });
+
+    it('never releases a position that a stored credential holds (an insert that failed on our side but was committed)', async () => {
+      const who = `${issuer}-release-held`;
+      const { statusListCredential: listId, index } = await service.allocateIndex(who);
+      await issue(listId, index, false);
+      await service.releaseIndex(listId, index, who);
+      expect(await taken(listId, index)).toBe(1);
+      expect(await counter(who)).toBe(1);
+    });
+
+    it('works the same for the suspension list, and holds back a position a credential keeps there', async () => {
+      const who = `${issuer}-release-suspension`;
+      const free = await service.allocateIndex(who, 'suspension');
+      await service.releaseIndex(free.statusListCredential, free.index, who, 'suspension');
+      expect(await taken(free.statusListCredential, free.index)).toBe(0);
+      expect(await counter(who, 'suspension')).toBe(0);
+
+      const kept = await service.allocateIndex(who, 'suspension');
+      await prisma.verifiableCredentials.create({
+        data: {
+          id: `did:test:cred-sus-${Date.now()}-${n++}`,
+          type: ['VerifiableCredential'],
+          issuer: who,
+          issuanceDate: new Date().toISOString(),
+          subject: { id: 'did:test:s' },
+          subjectId: 'did:test:s',
+          credential_schema: 's',
+          suspensionListCredential: kept.statusListCredential,
+          suspensionListIndex: kept.index,
+        },
+      });
+      await service.releaseIndex(kept.statusListCredential, kept.index, who, 'suspension');
+      expect(await taken(kept.statusListCredential, kept.index)).toBe(1);
+      expect(await counter(who, 'suspension')).toBe(1);
+    });
+  });
+
   describe('transaction, reconciliation, alert and cache validators', () => {
     afterEach(() => {
       delete process.env.STATUS_LIST_LENGTH;

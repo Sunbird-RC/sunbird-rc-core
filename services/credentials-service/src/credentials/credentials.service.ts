@@ -17,7 +17,7 @@ import { SchemaUtilsSerivce } from './utils/schema.utils.service';
 import { IdentityUtilsService } from './utils/identity.utils.service';
 import { RenderingUtilsService } from './utils/rendering.utils.service';
 import { CredentialFormatService } from './utils/credential-format.service';
-import { StatusListService } from './utils/status-list.service';
+import { StatusListService, StatusPurpose } from './utils/status-list.service';
 import { StatusDetail, StatusResult } from './dto/verify-response.dto';
 import { isForeignListAddress, listIdFromTokenUri } from './utils/status-list-uri';
 import { repairSignedList } from './utils/status-list-repair';
@@ -815,6 +815,22 @@ export class CredentialsService implements OnModuleInit {
     let statusListIndex: number | undefined;
     let suspensionListCredential: string | undefined;
     let suspensionListIndex: number | undefined;
+    // A position is reserved before signing, so give it back when the credential is not issued.
+    // Failing to give it back only wastes the position, so it is logged and never replaces the real error.
+    const releaseSlots = async () => {
+      const slots: Array<[string | undefined, number | undefined, StatusPurpose]> = [
+        [statusListCredential, statusListIndex, 'revocation'],
+        [suspensionListCredential, suspensionListIndex, 'suspension'],
+      ];
+      for (const [list, index, purpose] of slots) {
+        if (list === undefined || index === undefined) continue;
+        try {
+          await this.statusListService.releaseIndex(list, index, issuerId, purpose);
+        } catch (err) {
+          this.logger.warn(`Could not release status list position ${list}#${index}`, err);
+        }
+      }
+    };
     if (this.statusListEnabled && format !== 'mso_mdoc') {
       // The standard status entry is only defined in the VC 2.0 context, and JSON-LD signing fails on
       // undefined terms. A VC 1.1 JSON-LD credential is converted only when the operator asked for it.
@@ -843,6 +859,7 @@ export class CredentialsService implements OnModuleInit {
         if (format === 'ldp_vc') this.upgradeToVc2(credInReq);
       } catch (err) {
         this.logger.error('Error allocating status list index', err);
+        await releaseSlots();
         throw new InternalServerErrorException('Problem allocating status list index');
       }
     }
@@ -869,6 +886,7 @@ export class CredentialsService implements OnModuleInit {
       );
     } catch (err) {
       this.logger.error('Error signing the credential', err);
+      await releaseSlots();
       if (err instanceof HttpException && err.getStatus() < 500) throw err;
       throw new InternalServerErrorException('Problem signing the credential');
     }
@@ -880,31 +898,39 @@ export class CredentialsService implements OnModuleInit {
     const proof = format === 'ldp_vc' ? (signedObj.proof as Proof) : undefined;
 
     // TODO: add created by and updated by
-    const newCred = await this.prisma.verifiableCredentials.create({
-      data: {
-        id: credInReq.id,
-        type: credInReq.type,
-        issuer: issuerId,
-        // VC 2.0 credentials carry validFrom/validUntil instead of
-        // issuanceDate/expirationDate; store them in the same columns.
-        issuanceDate: credInReq.issuanceDate ?? (credInReq as any).validFrom,
-        expirationDate: credInReq.expirationDate ?? (credInReq as any).validUntil,
-        subject: credInReq.credentialSubject as JwtCredentialSubject,
-        subjectId: (credInReq.credentialSubject as JwtCredentialSubject).id,
-        proof: proof,
-        credential_schema: issueRequest.credentialSchemaId, //because they can't refer to the schema db from here through an ID
-        signed: signedObj as object,
-        format,
-        enveloped: signResult.enveloped,
-        statusListCredential,
-        statusListIndex,
-        suspensionListCredential,
-        suspensionListIndex,
-        tags: issueRequest.tags,
-      },
-    });
+    let newCred: VerifiableCredentials;
+    try {
+      newCred = await this.prisma.verifiableCredentials.create({
+        data: {
+          id: credInReq.id,
+          type: credInReq.type,
+          issuer: issuerId,
+          // VC 2.0 credentials carry validFrom/validUntil instead of
+          // issuanceDate/expirationDate; store them in the same columns.
+          issuanceDate: credInReq.issuanceDate ?? (credInReq as any).validFrom,
+          expirationDate: credInReq.expirationDate ?? (credInReq as any).validUntil,
+          subject: credInReq.credentialSubject as JwtCredentialSubject,
+          subjectId: (credInReq.credentialSubject as JwtCredentialSubject).id,
+          proof: proof,
+          credential_schema: issueRequest.credentialSchemaId, //because they can't refer to the schema db from here through an ID
+          signed: signedObj as object,
+          format,
+          enveloped: signResult.enveloped,
+          statusListCredential,
+          statusListIndex,
+          suspensionListCredential,
+          suspensionListIndex,
+          tags: issueRequest.tags,
+        },
+      });
+    } catch (err) {
+      // releaseIndex leaves a position alone when a credential row already holds it
+      await releaseSlots();
+      throw err;
+    }
 
     if (!newCred) {
+      await releaseSlots();
       this.logger.error('Problem saving credential to db');
       throw new InternalServerErrorException('Problem saving credential to db');
     }

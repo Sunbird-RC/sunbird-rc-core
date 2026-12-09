@@ -98,6 +98,28 @@ export class StatusListService {
     throw new InternalServerErrorException('Could not allocate a status list');
   }
 
+  // Gives back a position reserved by allocateIndex for a credential that was not issued.
+  // A position that a stored credential holds is never released: if an insert failed on the
+  // caller's side but was committed, handing the position out again would let revoking one
+  // credential revoke another.
+  async releaseIndex(listId: string, index: number, issuer: string, purpose: StatusPurpose = 'revocation') {
+    await this.prisma.$transaction(async (tx) => {
+      const held = await tx.verifiableCredentials.count({
+        where:
+          purpose === 'suspension'
+            ? { suspensionListCredential: listId, suspensionListIndex: index }
+            : { statusListCredential: listId, statusListIndex: index },
+      });
+      if (held > 0) return;
+      const freed = await tx.statusListAllocations.deleteMany({ where: { listId, idx: index } });
+      if (freed.count !== 1) return;
+      await tx.revocationLists.updateMany({
+        where: { issuer, purpose, latestRevocationListId: listId, lastCredentialIdx: { gt: 0 } },
+        data: { lastCredentialIdx: { decrement: 1 } },
+      });
+    });
+  }
+
   private rotating = new Map<string, Promise<void>>();
 
   private rotateList(issuer: string, purpose: StatusPurpose, observedListId?: string): Promise<void> {
