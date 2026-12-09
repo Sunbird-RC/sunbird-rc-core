@@ -825,7 +825,7 @@ export class CredentialsService implements OnModuleInit {
         } else {
           (credInReq as any).credentialStatus = entry;
         }
-        if (format === 'ldp_vc' || format === 'jwt_vc_json') this.upgradeToVc2(credInReq);
+        if (format === 'ldp_vc') this.upgradeToVc2(credInReq);
       } catch (err) {
         this.logger.error('Error allocating status list index', err);
         throw new InternalServerErrorException('Problem allocating status list index');

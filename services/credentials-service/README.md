@@ -91,7 +91,7 @@ A `credentialSubject` field with a name the service sets itself (`iss`, `iat`, `
 
 Steps: validate against the schema, create the credential's DID, reserve a status list position (when status is enabled), sign through identity-service, store, and return the result. For `ldp_vc` the response holds the signed JSON-LD credential. For the other formats `credential` is the compact string, ready for a wallet.
 
-Credentials issued with a status entry (status enabled) are issued as **VC Data Model 2.0** when they are JSON-LD or JWT: the 2.0 context (`https://www.w3.org/ns/credentials/v2`) replaces the 1.1 one, and `issuanceDate` / `expirationDate` become `validFrom` / `validUntil`. Bitstring Status List is defined for 2.0 only. SD-JWT VC keeps its own data model and carries an IETF status reference instead. mdoc carries no status. With status disabled, nothing changes.
+With the status list on, a JSON-LD (`ldp_vc`) credential sent as VC 1.1 is issued as **VC Data Model 2.0**: the 2.0 context (`https://www.w3.org/ns/credentials/v2`) replaces the 1.1 one, and `issuanceDate` / `expirationDate` become `validFrom` / `validUntil`. The standard status entry (Bitstring Status List) is defined only in the 2.0 context, and JSON-LD signing fails on terms that are not defined. A credential that is already VC 2.0 is left as it is. A JWT credential (`jwt_vc_json`) keeps the version the caller sent, with its `issuanceDate` / `expirationDate`: a JWT is not JSON-LD processed, so the status entry needs no conversion. SD-JWT VC keeps its own data model and carries an IETF status reference instead. mdoc carries no status. With the status list off, nothing changes.
 
 ## Verifying credentials
 

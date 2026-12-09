@@ -191,11 +191,20 @@ describe('CredentialsService.issueCredential', () => {
       });
     });
 
-    it('JWT VC is upgraded the same way', async () => {
+    it('JWT VC keeps the caller\'s version: the 1.1 context and issuanceDate / expirationDate, with the status entry added', async () => {
       const { signedInput } = await run(v11(), 'jwt_vc_json');
-      expect(signedInput['@context'][0]).toBe(V2);
-      expect(signedInput.validFrom).toBe('2026-01-01T00:00:00Z');
-      expect(signedInput.issuanceDate).toBeUndefined();
+      expect(signedInput['@context']).toEqual([V1, 'https://example.org/contexts/edu/v1']);
+      expect(signedInput.issuanceDate).toBe('2026-01-01T00:00:00Z');
+      expect(signedInput.expirationDate).toBe('2030-01-01T00:00:00Z');
+      expect(signedInput.validFrom).toBeUndefined();
+      expect(signedInput.validUntil).toBeUndefined();
+      expect(signedInput.credentialStatus).toHaveLength(2);
+    });
+
+    it('a JWT VC that is already VC 2.0 is left as it is', async () => {
+      const { signedInput } = await run({ '@context': [V2], validFrom: '2026-02-02T00:00:00Z' }, 'jwt_vc_json');
+      expect(signedInput['@context']).toEqual([V2]);
+      expect(signedInput.validFrom).toBe('2026-02-02T00:00:00Z');
     });
 
     it('a credential with no 1.1 context gets the 2.0 context first', async () => {
