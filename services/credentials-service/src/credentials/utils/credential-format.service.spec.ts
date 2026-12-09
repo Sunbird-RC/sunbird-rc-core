@@ -653,3 +653,37 @@ describe('CredentialFormatService — jwt_vc_json with a VC 2.0 credential', () 
   });
 });
 
+
+describe('CredentialFormatService — signSdJwtVc expiry', () => {
+  const sign = async (overrides: Record<string, any>) => {
+    const signSdJwt = jest.fn().mockResolvedValue('sd.jwt');
+    await (new CredentialFormatService({ signSdJwt } as any) as any).signSdJwtVc(
+      {
+        id: 'urn:uuid:1',
+        type: ['VerifiableCredential'],
+        issuer: { id: 'did:rcw:issuer' },
+        credentialSubject: { id: 'did:key:h', name: 'Alice' },
+        ...overrides,
+      },
+      { id: 'did:rcw:issuer' },
+      {}
+    );
+    return signSdJwt.mock.calls[0][1];
+  };
+
+  it('exp comes from expirationDate (VC 1.1)', async () => {
+    const payload = await sign({ issuanceDate: '2026-01-01T00:00:00Z', expirationDate: '2027-01-01T00:00:00Z' });
+    expect(payload.exp).toBe(Date.parse('2027-01-01T00:00:00Z') / 1000);
+  });
+
+  it('exp comes from validUntil (VC 2.0): a credential with only validUntil still expires', async () => {
+    const payload = await sign({ validFrom: '2026-01-01T00:00:00Z', validUntil: '2027-01-01T00:00:00Z' });
+    expect(payload.exp).toBe(Date.parse('2027-01-01T00:00:00Z') / 1000);
+    expect(payload.iat).toBe(Date.parse('2026-01-01T00:00:00Z') / 1000);
+  });
+
+  it('no exp when the credential has no end date', async () => {
+    const payload = await sign({ validFrom: '2026-01-01T00:00:00Z' });
+    expect('exp' in payload).toBe(false);
+  });
+});

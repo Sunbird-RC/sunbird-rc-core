@@ -131,7 +131,9 @@ export class CredentialFormatService {
       iss: (issuer as any)?.id || issuer,
       ...(subject.id ? { sub: subject.id } : {}),
       iat: this.toEpoch(credInReq.issuanceDate ?? (credInReq as any).validFrom),
-      ...(credInReq.expirationDate ? { exp: this.toEpoch(credInReq.expirationDate) } : {}),
+      ...(credInReq.expirationDate ?? (credInReq as any).validUntil
+        ? { exp: this.toEpoch(credInReq.expirationDate ?? (credInReq as any).validUntil) }
+        : {}),
       vct: opts.vct || (credInReq.type && credInReq.type[credInReq.type.length - 1]) || 'VerifiableCredential',
       jti: credInReq.id,
       ...subject,
