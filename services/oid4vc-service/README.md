@@ -700,7 +700,7 @@ holder's `did:jwk:...`, proving holder binding.
 curl -s -X POST http://localhost:3000/credentials/verify \
   -H "Content-Type: application/json" \
   -d '{"verifiableCredential":"<the credential string from step 4>"}'
-# {"verified":true,"checks":[{"status":"NOT_CHECKED","statusAccepted":true,"statusDetails":[...],"expired":"OK","proof":"OK"}],"warnings":["status not checked: NO_STATUS_ENTRY"]}
+# {"verified":true,"checks":[{"statusPolicy":"OK","expired":"OK","proof":"OK"}],"statusCheck":{"result":"NOT_CHECKED","accepted":true,"details":[...]},"warnings":["status not checked: NO_STATUS_ENTRY"]}
 ```
 
 ### 6.5 Full OID4VP verifier flow

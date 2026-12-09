@@ -107,12 +107,15 @@ Response:
     "proof": "OK",
     "expired": "OK",
     "validFrom": "OK",
-    "status": "OK",
-    "statusAccepted": true,
-    "statusDetails": [{ "purpose": "revocation", "result": "OK" }],
     "revoked": "OK",
-    "suspended": "OK"
-  }]
+    "suspended": "OK",
+    "statusPolicy": "OK"
+  }],
+  "statusCheck": {
+    "result": "OK",
+    "accepted": true,
+    "details": [{ "purpose": "revocation", "result": "OK" }]
+  }
 }
 ```
 
@@ -124,12 +127,15 @@ Response:
 | `checks[0].expired` | `OK`, or `NOK` when expired (JWT `exp`, `validUntil` or `expirationDate`) |
 | `checks[0].validFrom` | `OK`, or `NOK` when not valid yet (JWT `nbf`, `validFrom` or `issuanceDate`), allowing `VERIFY_CLOCK_SKEW_SECONDS` |
 | `checks[0].replay` | Present only when `challenge` or `domain` were sent |
-| `checks[0].status` | `OK`, `FAILED` or `NOT_CHECKED` (see below) |
-| `checks[0].statusAccepted` | Whether the policy accepts that status |
-| `checks[0].statusDetails` | One entry per status purpose, with a `reason` when relevant |
+| `checks[0].revoked` | `OK` or `NOK`. Omitted when revocation could not be determined. |
 | `checks[0].suspended` | `OK` or `NOK`. Present only when a suspension entry was checked or the stored state is `SUSPENDED`. |
-| `checks[0].revoked` | **Deprecated**, use `status`. `OK` or `NOK`; omitted when status is `NOT_CHECKED`. |
+| `checks[0].statusPolicy` | `OK` when the verification policy accepts the status, `NOK` when it rejects it (see below). Always present. |
+| `statusCheck.result` | What the status check found: `OK`, `FAILED` or `NOT_CHECKED` (see below) |
+| `statusCheck.accepted` | Whether the policy accepts that result (the same decision as `checks[0].statusPolicy`) |
+| `statusCheck.details` | One entry per status purpose, with a `reason` when relevant |
 | `warnings` | Present only when something was not checked, for example "status not checked: NO_STATUS_ENTRY" |
+
+Every value inside `checks[0]` is the string `OK` or `NOK`, as in v2.1.1, so a client that reads `checks` and expects `OK` everywhere (the Java registry does) keeps working. The status detail sits next to `checks`, not inside it.
 
 ## Credential status (revocation)
 
@@ -176,7 +182,7 @@ If a credential has a status entry, **the list decides**. The stored state (veri
 
 If a credential has **no** status entry, the stored state is the status, because this service records revocations itself: verifying by id gives `OK` (reason `DB_STATE`) for an active credential and `FAILED` for a revoked one. A credential presented without a stored record is `NOT_CHECKED`.
 
-`statusDetails[].reason` explains each case. The W3C Bitstring Status List error names are used where the spec defines one:
+`statusCheck.details[].reason` explains each case. The W3C Bitstring Status List error names are used where the spec defines one:
 
 | Reason | Result | Meaning |
 |---|---|---|
