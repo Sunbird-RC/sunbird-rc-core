@@ -99,7 +99,7 @@ describe.each(modes)('OID4VCI baseline ($name)', ({ draft13 }) => {
   const commonEntry = {
     scope: 'teacher-credential',
     cryptographic_binding_methods_supported: ['did:web', 'did:key', 'jwk'],
-    credential_signing_alg_values_supported: ['ES256', 'Ed25519Signature2020'],
+    credential_signing_alg_values_supported: ['ES256'],
     proof_types_supported: { jwt: { proof_signing_alg_values_supported: ['ES256', 'EdDSA'] } },
     display: [{ locale: 'en-US' }],
     _schema: { id: SCHEMA_ID, version: '1.0', tags: ['teacher'] },
