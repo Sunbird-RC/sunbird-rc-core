@@ -87,7 +87,7 @@ describe('Oid4vciService', () => {
       const supported = (await makeService().issuerMetadata() as any).credential_configurations_supported;
       expect(supported['did:schema:teacher_ldp_vc'].credential_signing_alg_values_supported)
         .toEqual(['ES256', 'Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019']);
-      expect(supported['did:schema:teacher_dc+sd-jwt'].credential_signing_alg_values_supported).toEqual(['ES256', 'Ed25519Signature2020']);
+      expect(supported['did:schema:teacher_dc+sd-jwt'].credential_signing_alg_values_supported).toEqual(['ES256']);
     });
 
     it('an ldp_vc configuration publishes the @context its credentials are issued with', async () => {
