@@ -84,6 +84,25 @@ export class AmbiguousSubjectError extends Error {
 }
 
 /**
+ * The source has a record for this subject, but its approval is not in place:
+ * a required attestation was never granted, is still pending, or was cancelled
+ * because the approved data changed afterwards.
+ */
+export class SubjectNotAttestedError extends Error {
+  constructor(
+    readonly source: string,
+    readonly subjectId: string,
+    readonly policies: string[],
+  ) {
+    super(
+      `the record for subject '${subjectId}' in claim source '${source}' is not attested ` +
+        `for ${policies.join(', ')}`,
+    );
+    this.name = 'SubjectNotAttestedError';
+  }
+}
+
+/**
  * No claim source is configured for a credential type, so nothing can be issued
  * from a login alone. Not an error state for the deployment: an authority may
  * deliberately issue only through `POST /oid4vc/offer`, where its own backend

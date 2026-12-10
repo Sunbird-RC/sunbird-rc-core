@@ -41,6 +41,27 @@ export interface RegistrySources {
    * Empty disables age derivation rather than guessing a field name.
    */
   birthDateField: string;
+  /**
+   * Attestation policies a record must have approved before it may be issued
+   * from, from `REGISTRY_REQUIRED_ATTESTATIONS`. An entity not listed is used as
+   * it stands, which is how every deployment behaved before this setting existed.
+   *
+   * What it checks: the record has an entry in state PUBLISHED for each listed
+   * policy. What it does not: that the claims issued are the approved values.
+   * The credential is built from the record's current fields, which may include
+   * fields outside the policy; the registry cancels approvals in the
+   * background after a PUT edit, so for a moment after one the edited record
+   * can still show PUBLISHED; and an edit through
+   * POST /api/v1/{entity}/{id}/{property} does not cancel them at all.
+   */
+  requiredAttestations: RequiredAttestations;
+}
+
+export interface RequiredAttestations {
+  /** Entity name -> policies, e.g. Learner -> [marksAttestation]. */
+  byEntity: Map<string, string[]>;
+  /** Entries not of the form Entity.policy. RegistryClient refuses to start on any. */
+  malformed: string[];
 }
 
 /**
@@ -60,6 +81,28 @@ function parseRelated(raw: string): RelatedEntitySpec[] {
         ...(dir?.toLowerCase() === 'asc' ? { ascending: true } : {}),
       };
     });
+}
+
+/**
+ * Parses `Entity.policy` lists, e.g. `Learner.marksAttestation,Crop.yieldAttestation`.
+ * An entity named more than once needs every policy it is named with.
+ */
+function parseRequiredAttestations(raw: string): RequiredAttestations {
+  const byEntity = new Map<string, string[]>();
+  const malformed: string[] = [];
+  for (const item of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const dot = item.indexOf('.');
+    const entity = dot > 0 ? item.slice(0, dot).trim() : '';
+    const policy = dot > 0 ? item.slice(dot + 1).trim() : '';
+    if (!entity || !policy) {
+      malformed.push(item);
+      continue;
+    }
+    const policies = byEntity.get(entity) ?? [];
+    if (!policies.includes(policy)) policies.push(policy);
+    byEntity.set(entity, policies);
+  }
+  return { byEntity, malformed };
 }
 
 /**
@@ -429,6 +472,7 @@ export const loadConfig = (): Oid4vcConfig => ({
       console.warn(`[configuration] ${m}`),
     ),
     birthDateField: process.env.REGISTRY_BIRTHDATE_FIELD || '',
+    requiredAttestations: parseRequiredAttestations(process.env.REGISTRY_REQUIRED_ATTESTATIONS || ''),
   },
   claimSources: parseClaimSources(process.env, (m) => console.warn(`[configuration] ${m}`)),
   claimSourceMap: parseStringMap(

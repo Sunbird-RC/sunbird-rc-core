@@ -52,6 +52,28 @@ test: build
 	@docker-compose -f docker-compose-v1.yml down
 	@sudo rm -rf db-data-2 es-data-2 || echo "no permission to delete"
 
+# Registry on the V2 stack (java/apitest/src/test/java/e2e/v2): signing through
+# credentials-service, attestation through claim-ms, and wallet issuance through
+# oid4vc-service. Uses the images `make build` tags as latest, so run that first
+# (CI runs it after `make test`, which builds them). Its own project name, so it
+# never stops or removes a dev stack started from docker-compose.yml.
+V2_TEST_COMPOSE = docker-compose -p sunbird-rc-v2-test -f docker-compose.yml -f test_environments/docker-compose.v2-test.yml --env-file test_environments/test_v2.env
+test-v2:
+	@$(V2_TEST_COMPOSE) --profile oid4vc down
+	@sudo rm -rf db-data-v2* || echo "no permission to delete"
+	@$(V2_TEST_COMPOSE) up -d vault
+	@echo "Waiting for Vault..." && curl --retry 30 --retry-delay 2 --retry-all-errors -sf -o /dev/null http://localhost:8200/v1/sys/health
+	@$(V2_TEST_COMPOSE) exec -T -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=root vault vault secrets enable -path=kv kv-v2
+	@$(V2_TEST_COMPOSE) --profile oid4vc up -d db keycloak registry claim-ms identity credential-schema credential oid4vc-service
+	@echo "Waiting for Keycloak OIDC endpoint..." && curl --retry 60 --retry-delay 5 --retry-all-errors -sf -o /dev/null http://localhost:8080/auth/realms/sunbird-rc/.well-known/openid-configuration
+	@echo "Waiting for the registry..." && curl --retry 60 --retry-delay 5 --retry-all-errors -sf -o /dev/null http://localhost:8091/health
+	@echo "Waiting for claim-ms..." && curl --retry 60 --retry-delay 5 --retry-all-errors -sf -o /dev/null http://localhost:8082/health
+	@echo "Waiting for oid4vc-service..." && curl --retry 60 --retry-delay 5 --retry-all-errors -sf -o /dev/null http://localhost:3400/health
+	@$(V2_TEST_COMPOSE) ps
+	@cd java/apitest && MODE=v2 ../mvnw -Pe2e test
+	@$(V2_TEST_COMPOSE) --profile oid4vc down
+	@sudo rm -rf db-data-v2* || echo "no permission to delete"
+
 # V2 Node services: unit + DB/Vault-backed tests in each service's docker-compose-test.yml
 test-services:
 	make -C services/identity-service test

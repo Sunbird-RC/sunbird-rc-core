@@ -72,6 +72,13 @@ public class AttestationPolicy {
 
 	private String onComplete;
 
+	/*
+	 * The oid4vc-service credential configuration (its credential schema id) a
+	 * holder can collect in a wallet once this attestation is granted. Unset: no
+	 * wallet offer is made for this policy.
+	 * */
+	private String oid4vcCredentialConfigurationId;
+
 	public String getAttestorEntity() {
 		String[] split = this.attestorPlugin.split("entity=");
 		return split.length == 2 ? split[1] : "";

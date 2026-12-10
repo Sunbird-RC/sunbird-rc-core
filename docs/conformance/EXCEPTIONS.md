@@ -3,7 +3,7 @@
 Everything listed here is a known gap in the release gates in [README.md](README.md).
 Each entry says what is not covered, why, and what removes it. Remove the entry when it's resolved.
 
-Last reviewed: 2026-11-24.
+Last reviewed: 2026-12-04.
 
 ## Security
 
@@ -32,7 +32,7 @@ the package, installed and fixed versions, affected images, the reason, the owne
 | metrics (Go) | Has no tests | Add tests |
 | notification-service (Go) | `pkg/services/sms_service_test.go:69` uses a config field (`SmsAPI.RequestTemplate`) that no longer exists, so the package does not compile under `go test`. `go vet` also fails. | Fix the test, then add a Go job to `ci.yml` |
 | id-gen-service, encryption-service (Java) | Not in CI; the image build runs `mvn clean install` with their tests | Add to CI if they gain meaningful tests |
-| Registry tests on V2 stack | `maven.yml` runs the Karate suite against `docker-compose-v1.yml` only | SBCOSS-1213 E2E |
+| Registry tests on V2 stack | `make test-v2` covers one scenario (signing, attestation, wallet issuance). The rest of the Karate suite runs against `docker-compose-v1.yml` only | Run the remaining features against the V2 stack |
 | Adopter Testing Postman collection (`services/adopter-testing.postman_collection.json`) | Not yet run in CI. Several requests have no assertions or depend on run order, so a pass would overstate coverage. | Fix the collection, then gate with Newman against the built images |
 | End-to-end revoke → verify fails | No automated test | Part of SBCOSS-1206 / Postman gate |
 

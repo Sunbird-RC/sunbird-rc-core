@@ -8,7 +8,8 @@ on:
   # Only when something `make test` builds or uses changes: the registry and claim service,
   # the notification-service and metrics images (async run), the Java id-gen and encryption
   # services (their Maven tests run in the image build), and the V1 compose stack
-  # with its imports and env files. Releases always run it (workflow_call ignores paths).
+  # with its imports and env files. Also the V2 stack `make test-v2` runs (docker-compose.yml)
+  # and oid4vc-service, which only it tests. Releases always run it (workflow_call ignores paths).
   push:
     branches: [ main, 'v*', 'release-*' ]
     paths:
@@ -20,6 +21,8 @@ on:
       - 'Makefile'
       - 'configure-dependencies.sh'
       - 'docker-compose-v1.yml'
+      - 'docker-compose.yml'
+      - 'services/oid4vc-service/**'
       - 'imports/**'
       - 'test_environments/**'
       - 'build/**'
@@ -35,6 +38,8 @@ on:
       - 'Makefile'
       - 'configure-dependencies.sh'
       - 'docker-compose-v1.yml'
+      - 'docker-compose.yml'
+      - 'services/oid4vc-service/**'
       - 'imports/**'
       - 'test_environments/**'
       - 'build/**'
@@ -76,10 +81,13 @@ jobs:
 #        limit-access-to-actor: true
     - name: Build and test
       run: make test
+    - name: Registry tests on the V2 stack
+      run: make test-v2
     - name: Dump container logs on failure
       if: failure()
       run: |
         docker-compose -f docker-compose-v1.yml logs --no-color registry keycloak db metrics clickhouse kafka || true
+        docker-compose -p sunbird-rc-v2-test -f docker-compose.yml -f test_environments/docker-compose.v2-test.yml --env-file test_environments/test_v2.env --profile oid4vc logs --no-color registry claim-ms keycloak identity credential-schema credential oid4vc-service vault || true
         docker ps -a
         docker inspect $(docker ps -aq) --format '{{.Name}} exit={{.State.ExitCode}} status={{.State.Status}}' 2>/dev/null || true
     - name: Check space after tests

@@ -1,0 +1,27 @@
+# make test-v2 only: what the V2 E2E (java/apitest/src/test/java/e2e/v2) needs
+# on top of docker-compose.yml.
+services:
+  db:
+    # docker-compose.yml's untagged postgres now pulls 18+, which refuses its
+    # /var/lib/postgresql/data mount. 14 is what docker-compose-v1.yml uses.
+    image: postgres:14
+  vault:
+    # Dev mode: starts unsealed with root token "root" and keeps nothing on disk.
+    # make test-v2 then mounts the kv-v2 engine identity-service uses.
+    command: vault server -dev -dev-root-token-id=root -dev-listen-address=0.0.0.0:8200
+  oid4vc-service:
+    environment:
+      # Wallet login: a holder signs in to Keycloak, and the credential comes
+      # from their Pupil record, only once marksAttestation has been granted.
+      - REGISTRY_BASE_URL=http://registry:8081
+      - REGISTRY_SUBJECT_ENTITY=Pupil
+      - REGISTRY_SUBJECT_KEY=mobile
+      - REGISTRY_REQUIRED_ATTESTATIONS=Pupil.marksAttestation
+      - OIDC_ISSUER=http://keycloak:8080/auth/realms/sunbird-rc
+      - OIDC_SUBJECT_CLAIM=preferred_username
+  registry:
+    environment:
+      # Granting an attestation whose policy names a credential type stores a
+      # wallet offer for it on the attestation entry (_osCredentialOffer).
+      - oid4vc_enabled=true
+      - oid4vc_offer_url=http://oid4vc-service:3400/oid4vc/offer

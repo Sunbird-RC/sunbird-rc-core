@@ -22,6 +22,7 @@ import {
   AmbiguousSubjectError,
   ClaimSourceNotConfiguredError,
   ClaimSourceUnavailableError,
+  SubjectNotAttestedError,
   SubjectNotFoundError,
   type ClaimSourceProvider,
 } from '../claims/claim-source.interface';
@@ -1142,6 +1143,12 @@ export class Oid4vciService {
         throw new BadRequestException(
           `credential_request_denied: more than one record matches ` +
             `${this.config.keycloak.subjectClaim} '${subjectId}'. Contact the issuing authority.`,
+        );
+      }
+      if (err instanceof SubjectNotAttestedError) {
+        throw new BadRequestException(
+          `credential_request_denied: your record has not been approved for this credential yet ` +
+            `(${err.policies.join(', ')}). Contact the issuing authority.`,
         );
       }
       if (err instanceof ClaimSourceUnavailableError) {

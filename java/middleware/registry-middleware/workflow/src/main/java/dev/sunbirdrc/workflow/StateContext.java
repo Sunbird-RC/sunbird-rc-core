@@ -92,6 +92,13 @@ public class StateContext {
         setMetadata(OSSystemFields._osAttestedData.toString(), metaData.get("attestedData"));
     }
 
+    /** The wallet offer made for a granted attestation, when one was made. */
+    public void setCredentialOffer() throws Exception {
+        if (metaData.hasNonNull("credentialOffer")) {
+            setMetadata(OSSystemFields._osCredentialOffer.toString(), metaData.get("credentialOffer"));
+        }
+    }
+
     public JsonNode getUpdatedNode() {
         return updated != null ? updated : existing;
     }
