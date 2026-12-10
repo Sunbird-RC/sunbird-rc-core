@@ -182,12 +182,10 @@ export class Oid4vciService {
           // Slugified to stay a single valid token.
           scope: slugifyVct(cfg.name),
           cryptographic_binding_methods_supported: ['did:web', 'did:key', 'jwk'],
-          // The v2.1 values; ldp_vc also lists the Data Integrity cryptosuites (Multikey and P-256 issuers).
-          credential_signing_alg_values_supported: isMdoc
-            ? ['ES256']
-            : format === 'ldp_vc'
-              ? ['ES256', 'Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019']
-              : ['ES256', 'Ed25519Signature2020'],
+          // ldp_vc keeps the v2.1 values plus the Data Integrity cryptosuites; JOSE/COSE formats are only signed ES256.
+          credential_signing_alg_values_supported: format === 'ldp_vc'
+            ? ['ES256', 'Ed25519Signature2020', 'eddsa-rdfc-2022', 'ecdsa-rdfc-2019']
+            : ['ES256'],
           proof_types_supported: {
             jwt: { proof_signing_alg_values_supported: isMdoc ? ['ES256'] : ['ES256', 'EdDSA'] },
           },
