@@ -56,7 +56,7 @@ make build scan-images      # build every image, then scan it (needs trivy)
 | W3C Bitstring Status List suite | Not integrated | Bitstring Status List is implemented. The suite covers issue/verify only; revocation negatives must be RC's own tests |
 | OIDF OpenID4VCI conformance | Not integrated | SBCOSS-1208 (Authorization Code + PKCE, `tx_code`) |
 | OIDF OpenID4VP conformance | Not integrated | Planned for the next PR; RC first has to trust the suite's test issuer keys |
-| SD-JWT reference vectors (RFC 9901) | Not integrated | No blocker; next step |
+| SD-JWT reference vectors (RFC 9901) | Integrated in `node-unit`: `services/identity-service/src/vc/sd-jwt-test-vectors.spec.ts` checks identity-service `verifySdJwt` against the 8 SD-JWTs printed in RFC 9901 (Sections 5.1, 5.2, Appendices A.1–A.4) plus one derived presentation. All pass | – |
 
 When a suite is integrated it is added to the table above with the job that runs it.
 Until the feature it tests lands, it runs as report-only.
