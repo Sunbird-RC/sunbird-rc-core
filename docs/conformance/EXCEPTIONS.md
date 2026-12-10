@@ -43,7 +43,6 @@ the package, installed and fixed versions, affected images, the reason, the owne
 | OID4VCI flow tests (offer, token, credential) not run | The suite's issuer plan needs DPoP or mTLS sender-constrained tokens and `private_key_jwt`, mTLS or attestation client authentication. RC's token endpoint accepts only `none`. | Not ticketed yet (SBCOSS-1208 covers `tx_code` and Authorization Code + PKCE, not DPoP or client authentication) |
 | HAIP plans (the only ones that count for OpenID certification) not run | Need wallet attestation and DPoP, and the Authorization Code flow with PKCE, which RC supports only through an external OIDC provider that the conformance stack doesn't include | DPoP and attestation: not ticketed yet. Authorization Code + PKCE: SBCOSS-1208 |
 | Four https checks fail in the local and CI run (listed in `scripts/conformance/oid4vci-expected-failures.json`) | The test stack serves RC over http on the compose network | None needed. Three pass on the sandbox (https); the fourth, the token endpoint check, hasn't run there yet because the sandbox's AS metadata fetch fails first (the sandbox runs v2.1.0, which predates #398) |
-| SD-JWT credentials advertised as `vc+sd-jwt` (suite warning) | Pre-final name; OID4VCI 1.0 Final uses `dc+sd-jwt`. The name is used in identity, credentials, credential-schema and oid4vc-service | SBCOSS-1208 |
 | OID4VP verifier plan not run | The plan is alpha and not certifiable. Its test wallet signs SD-JWT credentials with an `x5c` certificate chain and an https `iss`, but RC (identity-service `verifyJwt`) resolves issuer keys only from a DID (in `kid`, or passed explicitly), so every positive test would fail | Decide whether RC should trust `x5c` issuers |
 
 ## Unsupported scenarios
@@ -51,6 +50,5 @@ the package, installed and fixed versions, affected images, the reason, the owne
 | Scenario | Status |
 |---|---|
 | OpenID4VCI Authorization Code flow with PKCE | Supported when an external OIDC provider (Keycloak or another, `KEYCLOAK_PUBLIC_URL` / `OIDC_ISSUER`) is the authorization server; oid4vc-service has no `/authorize` of its own. Not covered by the OIDF conformance run, whose stack has no OIDC provider |
-| OpenID4VCI `tx_code` (PIN) for pre-authorized offers | Not implemented: offers with `tx_code_required` are refused (SBCOSS-1208) |
 | OpenID4VP Presentation Exchange (`presentation_definition` / `presentation_submission`) | Implemented in oid4vc-service as a DIF Presentation Exchange v2.0 subset (`input_descriptors` field path/filter and format, `submission_requirements` all/pick). Not yet checked against a conformance suite |
 | VC Data Model 2.0, Data Integrity EdDSA/ECDSA cryptosuites | Not implemented (SBCOSS-1209) |
