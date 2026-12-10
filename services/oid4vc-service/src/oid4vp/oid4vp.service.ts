@@ -853,12 +853,14 @@ export class Oid4vpService {
     return entry;
   }
 
-// The signature / revocation / validity gate for one credential: records its
+  // The signature / status / validity gate for one credential: records its
   // verifier-facing report (even on failure) and throws a coded VpError on the
   // first failure. `verifyRes` is credentials-service's whole /verify response;
-  // its expired / notYetValid verdicts (with its CLOCK_SKEW_SECONDS) are used
-  // as-is. credentials-service omits `revoked` when it did not evaluate
-  // revocation, which the report shows as NOT_CHECKED.
+  // its expired / validFrom verdicts (with its VERIFY_CLOCK_SKEW_SECONDS) are
+  // used as-is. Status follows its `statusCheck`: FAILED (revoked or suspended)
+  // rejects; NOT_CHECKED passes only when credentials-service's status policy
+  // accepted it, and then the report shows NOT_CHECKED. A credentials-service
+  // from before `statusCheck` existed is read through `checks.revoked`.
   private gateCredential(
     vc: ExtractedCredential,
     verifyRes: any,
@@ -868,9 +870,13 @@ export class Oid4vpService {
   ): void {
     const c = verifyRes?.checks?.[0] || {};
     const signatureOk = c.proof === 'OK';
-    const revoked = c.revoked === 'NOK';
+    const sc = verifyRes?.statusCheck;
+    const revoked = sc ? sc.result === 'FAILED' || c.revoked === 'NOK' : c.revoked === 'NOK';
+    const suspended = !!sc?.details?.some((d: any) => d.purpose === 'suspension' && d.result === 'FAILED');
+    const statusOk = revoked ? false : sc ? sc.result === 'OK' : c.revoked === 'OK';
+    const statusRejected = !revoked && !statusOk && !!sc && sc.accepted !== true;
     const expired = c.expired === 'NOK';
-    const notYetValid = c.notYetValid === 'NOK';
+    const notYetValid = c.validFrom === 'NOK';
     const reportedCode = verifyRes?.errors?.[0]?.code;
     const reported: VpErrorCode | undefined = (VP_ERROR_CODES as readonly string[]).includes(reportedCode)
       ? reportedCode
@@ -889,8 +895,10 @@ export class Oid4vpService {
               code: c.replay === 'NOK' ? 'HOLDER_BINDING_FAILED' : reported ?? 'SIGNATURE_INVALID',
             }
           : revoked
-            ? { message: 'embedded VC revoked', code: 'REVOKED' }
-            : null;
+            ? { message: suspended ? 'embedded VC revoked or suspended' : 'embedded VC revoked', code: 'REVOKED' }
+            : statusRejected
+              ? { message: 'embedded VC status could not be verified', code: 'STATUS_UNVERIFIED' }
+              : null;
     const types = ([] as string[]).concat(vc.types || []);
     reports.push({
       queryId,
@@ -902,7 +910,7 @@ export class Oid4vpService {
       checks: {
         signature: signatureOk ? 'OK' : 'FAILED',
         validity: expired || notYetValid ? 'FAILED' : 'OK',
-        status: revoked ? 'FAILED' : c.revoked === 'OK' ? 'OK' : 'NOT_CHECKED',
+        status: revoked ? 'FAILED' : statusOk ? 'OK' : 'NOT_CHECKED',
       },
       ...(failure ? { error: failure.message, errorCode: failure.code } : {}),
     });

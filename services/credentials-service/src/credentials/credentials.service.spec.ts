@@ -592,12 +592,12 @@ describe('CredentialsService — mocked unit branches', () => {
     });
   });
 
-  describe('verifyCredential — validity window (outer JWT claims + VC dates, CLOCK_SKEW_SECONDS)', () => {
-    const ORIGINAL_SKEW = process.env.CLOCK_SKEW_SECONDS;
+  describe('verifyCredential — validity window (outer JWT claims + VC dates, VERIFY_CLOCK_SKEW_SECONDS)', () => {
+    const ORIGINAL_SKEW = process.env.VERIFY_CLOCK_SKEW_SECONDS;
     const nowS = () => Math.floor(Date.now() / 1000);
     afterEach(() => {
-      if (ORIGINAL_SKEW === undefined) delete process.env.CLOCK_SKEW_SECONDS;
-      else process.env.CLOCK_SKEW_SECONDS = ORIGINAL_SKEW;
+      if (ORIGINAL_SKEW === undefined) delete process.env.VERIFY_CLOCK_SKEW_SECONDS;
+      else process.env.VERIFY_CLOCK_SKEW_SECONDS = ORIGINAL_SKEW;
     });
 
     const verifyJwtWith = async (payload: any) => {
@@ -610,29 +610,26 @@ describe('CredentialsService — mocked unit branches', () => {
     it('jwt_vc_json: expired outer JWT exp is NOK even though vc has no expirationDate', async () => {
       const check = await verifyJwtWith({ exp: nowS() - 3600, vc: { credentialSubject: {} } });
       expect(check.expired).toBe('NOK');
-      expect(check.notYetValid).toBe('OK');
+      expect(check.validFrom).toBe('OK');
       expect(check.proof).toBe('OK');
     });
 
-    it('jwt_vc_json: outer exp inside the default 60s skew is OK, NOK with CLOCK_SKEW_SECONDS=0', async () => {
-      const payload = { exp: nowS() - 30, vc: {} };
-      expect((await verifyJwtWith(payload)).expired).toBe('OK');
-      process.env.CLOCK_SKEW_SECONDS = '0';
-      expect((await verifyJwtWith(payload)).expired).toBe('NOK');
+    it('jwt_vc_json: the skew only forgives start dates; an outer exp in the past is expired', async () => {
+      expect((await verifyJwtWith({ exp: nowS() - 30, vc: {} })).expired).toBe('NOK');
     });
 
-    it('jwt_vc_json: future outer nbf is notYetValid NOK; inside skew it is OK', async () => {
-      expect((await verifyJwtWith({ nbf: nowS() + 3600, vc: {} })).notYetValid).toBe('NOK');
-      expect((await verifyJwtWith({ nbf: nowS() + 30, vc: {} })).notYetValid).toBe('OK');
-      process.env.CLOCK_SKEW_SECONDS = '0';
-      expect((await verifyJwtWith({ nbf: nowS() + 30, vc: {} })).notYetValid).toBe('NOK');
+    it('jwt_vc_json: future outer nbf is validFrom NOK; inside the default 300s skew it is OK', async () => {
+      expect((await verifyJwtWith({ nbf: nowS() + 3600, vc: {} })).validFrom).toBe('NOK');
+      expect((await verifyJwtWith({ nbf: nowS() + 30, vc: {} })).validFrom).toBe('OK');
+      process.env.VERIFY_CLOCK_SKEW_SECONDS = '0';
+      expect((await verifyJwtWith({ nbf: nowS() + 30, vc: {} })).validFrom).toBe('NOK');
     });
 
-    it('jwt_vc_json: future outer iat and future vc.issuanceDate / validFrom are notYetValid NOK', async () => {
-      expect((await verifyJwtWith({ iat: nowS() + 3600, vc: {} })).notYetValid).toBe('NOK');
+    it('jwt_vc_json: future outer iat and future vc.issuanceDate / validFrom are validFrom NOK', async () => {
+      expect((await verifyJwtWith({ iat: nowS() + 3600, vc: {} })).validFrom).toBe('NOK');
       const future = new Date(Date.now() + 3600_000).toISOString();
-      expect((await verifyJwtWith({ vc: { issuanceDate: future } })).notYetValid).toBe('NOK');
-      expect((await verifyJwtWith({ vc: { validFrom: future } })).notYetValid).toBe('NOK');
+      expect((await verifyJwtWith({ vc: { issuanceDate: future } })).validFrom).toBe('NOK');
+      expect((await verifyJwtWith({ vc: { validFrom: future } })).validFrom).toBe('NOK');
     });
 
     it('jwt_vc_json: vc.expirationDate / validUntil still count alongside the outer claims', async () => {
@@ -646,14 +643,6 @@ describe('CredentialsService — mocked unit branches', () => {
       expect((await verifyJwtWith({ vc: { expirationDate: 'not-a-date' } })).expired).toBe('NOK');
     });
 
-    it('a negative CLOCK_SKEW_SECONDS is clamped to 0, garbage falls back to 60', async () => {
-      process.env.CLOCK_SKEW_SECONDS = '-500';
-      // would be OK if -500 were used as a (negative) tolerance in the wrong direction
-      expect((await verifyJwtWith({ exp: nowS() - 5, vc: {} })).expired).toBe('NOK');
-      process.env.CLOCK_SKEW_SECONDS = 'abc';
-      expect((await verifyJwtWith({ exp: nowS() - 30, vc: {} })).expired).toBe('OK');
-    });
-
     it('SD-JWT: the flat outer exp / nbf claims are checked too', async () => {
       const run = async (claims: any) => {
         const verifySdJwt = jest.fn().mockResolvedValue({ verified: true, claims });
@@ -661,16 +650,16 @@ describe('CredentialsService — mocked unit branches', () => {
         return ((await service.verifyCredential('sd.jwt~d~')) as any).checks[0];
       };
       expect((await run({ exp: nowS() - 3600 })).expired).toBe('NOK');
-      expect((await run({ nbf: nowS() + 3600 })).notYetValid).toBe('NOK');
+      expect((await run({ nbf: nowS() + 3600 })).validFrom).toBe('NOK');
       const ok = await run({ exp: nowS() + 3600, nbf: nowS() - 3600 });
-      expect(ok).toMatchObject({ expired: 'OK', notYetValid: 'OK' });
+      expect(ok).toMatchObject({ expired: 'OK', validFrom: 'OK' });
     });
 
     it('mdoc is reported valid here (validityInfo is enforced inside verifyMdoc)', async () => {
       const verifyMdoc = jest.fn().mockResolvedValue({ verified: true, claims: { exp: 1 }, docType: 'x' });
       const service = await makeService({ identityUtilsService: { verifyMdoc } });
       const result: any = await service.verifyCredential('mdocbase64');
-      expect(result.checks[0]).toMatchObject({ expired: 'OK', notYetValid: 'OK' });
+      expect(result.checks[0]).toMatchObject({ expired: 'OK', validFrom: 'OK' });
     });
   });
 
@@ -827,7 +816,7 @@ describe('CredentialsService — mocked unit branches', () => {
       );
     });
 
-    it('ldp: SIGNATURE_INVALID and notYetValid/expired fields when the proof fails', async () => {
+    it('ldp: SIGNATURE_INVALID and validFrom/expired fields when the proof fails', async () => {
       const resolveDID = jest.fn().mockResolvedValue({ id: 'did:x:1', verificationMethod: [{ id: 'did:x:1#k' }] });
       const service = await makeService({ identityUtilsService: { resolveDID } });
       (service as any).getSuite = jest.fn().mockResolvedValue({});
@@ -838,7 +827,7 @@ describe('CredentialsService — mocked unit branches', () => {
         proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' },
       };
       const r: any = await service.verifyCredential(cred);
-      expect(r.checks[0]).toMatchObject({ proof: 'NOK', expired: 'OK', notYetValid: 'OK' });
+      expect(r.checks[0]).toMatchObject({ proof: 'NOK', expired: 'OK', validFrom: 'OK' });
       expect(r.errors).toEqual([{ message: 'Proof verification failed', code: 'SIGNATURE_INVALID' }]);
     });
   });

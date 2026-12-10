@@ -73,16 +73,14 @@ describe('AppController (e2e)', () => {
     return request(app.getHttpServer())
       .get(`/credentials/${id}/verify`)
       .expect(200)
-      .expect({
-        status: 'ISSUED',
-        checks: [
-          {
-            active: 'OK',
-            revoked: 'OK',
-            expired: 'NOK',
-            proof: 'OK',
-          },
-        ],
+      .expect((res) => {
+        expect(res.body.status).toBe('ISSUED');
+        expect(res.body.checks[0]).toMatchObject({
+          revoked: 'OK',
+          status: 'OK',
+          expired: 'NOK',
+          proof: 'OK',
+        });
       });
   });
 });
