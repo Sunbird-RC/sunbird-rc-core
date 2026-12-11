@@ -1,3 +1,4 @@
+import { InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { IdentityUtilsService } from './identity.utils.service';
 
 describe('IdentityUtilsService', () => {
@@ -132,6 +133,16 @@ describe('IdentityUtilsService', () => {
     it('throws InternalServerErrorException on HTTP error', async () => {
       axiosRef.get.mockRejectedValue(new Error('not found'));
       await expect(service.resolveDID('did:rcw:bad')).rejects.toThrow('Error resolving DID');
+    });
+
+    it('throws NotFoundException when identity-service answers 404, so an unknown DID is not an outage', async () => {
+      axiosRef.get.mockRejectedValue({ response: { status: 404 } });
+      await expect(service.resolveDID('did:rcw:bad')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('a 500 from identity-service stays InternalServerErrorException', async () => {
+      axiosRef.get.mockRejectedValue({ response: { status: 500 } });
+      await expect(service.resolveDID('did:rcw:bad')).rejects.toBeInstanceOf(InternalServerErrorException);
     });
   });
 

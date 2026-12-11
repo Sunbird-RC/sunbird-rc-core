@@ -7,6 +7,7 @@ import {
   NotAcceptableException,
   Param,
   Post,
+  Query,
   Res,
   UseGuards,
 } from '@nestjs/common';
@@ -73,11 +74,15 @@ export class Oid4vpController {
   // Internal (verifier-role) endpoint — guarded: it returns the disclosed
   // credential claims, which anyone who can present or guess a transaction
   // id would otherwise be able to read unauthenticated.
-  @ApiOperation({ summary: 'Verifier polls the verification result' })
+  @ApiOperation({
+    summary:
+      'Verifier polls the verification result. A final result stays readable until it expires; ' +
+      'with ?consume=true it is returned once and then deleted (a second read is 404).',
+  })
   @ApiBearerAuth()
   @UseGuards(KeycloakAuthGuard)
   @Get('status/:id')
-  getStatus(@Param('id') id: string) {
-    return this.oid4vp.getStatus(id);
+  getStatus(@Param('id') id: string, @Query('consume') consume?: string) {
+    return this.oid4vp.getStatus(id, consume === 'true');
   }
 }

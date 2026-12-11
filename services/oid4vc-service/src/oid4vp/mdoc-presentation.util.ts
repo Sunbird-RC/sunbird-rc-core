@@ -1,5 +1,6 @@
 import { cborEncode, DataItem } from '@auth0/mdl/lib/cbor';
 import { Verifier } from '@auth0/mdl';
+import { classifyMdocFailures, VpErrorCode } from './vp-error';
 
 // OID4VP's mdoc profile (ISO/IEC 18013-7 Annex B) SessionTranscript: a
 // Tag-24-wrapped CBOR array
@@ -27,8 +28,16 @@ export function buildSessionTranscript(
 
 export interface MdocPresentationResult {
   verified: boolean;
-  documents: Array<{ docType: string; claims: Record<string, Record<string, any>> }>;
+  documents: Array<{
+    docType: string;
+    claims: Record<string, Record<string, any>>;
+    // MSO validityInfo (ISO-8601). Already enforced by Verifier.verify().
+    validFrom?: string;
+    validUntil?: string;
+  }>;
   error?: string;
+  // Why it failed, when the failed @auth0/mdl checks say.
+  code?: VpErrorCode;
 }
 
 // Verifies a CBOR DeviceResponse (base64url-encoded vp_token) — issuer
@@ -47,7 +56,7 @@ export async function verifyMdocPresentation(
   try {
     bytes = Buffer.from(deviceResponseBase64url, 'base64url');
   } catch (err) {
-    return { verified: false, documents: [], error: `Malformed DeviceResponse: ${err}` };
+    return { verified: false, documents: [], error: `Malformed DeviceResponse: ${err}`, code: 'MALFORMED_CREDENTIAL' };
   }
   const failures: any[] = [];
   const onCheck = (result: any) => {
@@ -62,17 +71,24 @@ export async function verifyMdocPresentation(
       onCheck,
     });
   } catch (err) {
-    return { verified: false, documents: [], error: `${err}` };
+    return { verified: false, documents: [], error: `${err}`, code: 'MALFORMED_CREDENTIAL' };
   }
   if (failures.length) {
-    return { verified: false, documents: [], error: failures.map((f: any) => f.check).join('; ') };
+    const names: string[] = failures.map((f: any) => String(f.check));
+    return { verified: false, documents: [], error: names.join('; '), code: classifyMdocFailures(names) };
   }
   const documents = (parsed.documents || []).map((doc: any) => {
     const claims: Record<string, Record<string, any>> = {};
     for (const ns of doc.issuerSignedNameSpaces) {
       claims[ns] = doc.getIssuerNameSpace(ns);
     }
-    return { docType: doc.docType, claims };
+    const validity = doc.issuerSigned?.issuerAuth?.decodedPayload?.validityInfo;
+    return {
+      docType: doc.docType,
+      claims,
+      validFrom: validity?.validFrom?.toISOString?.(),
+      validUntil: validity?.validUntil?.toISOString?.(),
+    };
   });
   return { verified: true, documents };
 }
