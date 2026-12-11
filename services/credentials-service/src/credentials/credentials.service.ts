@@ -378,7 +378,7 @@ export class CredentialsService implements OnModuleInit {
     const now = Date.now();
     const skew = this.clockSkewMs();
     const iso = (t?: number): string | null => {
-      const d = new Date(t ?? NaN);
+      const d = new Date(t ?? Number.NaN);
       return Number.isNaN(d.getTime()) ? null : d.toISOString();
     };
     return {

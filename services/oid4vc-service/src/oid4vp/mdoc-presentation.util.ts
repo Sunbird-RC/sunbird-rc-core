@@ -1,6 +1,6 @@
 import { cborEncode, DataItem } from '@auth0/mdl/lib/cbor';
 import { Verifier } from '@auth0/mdl';
-import type { VpErrorCode } from './vp-error';
+import { classifyMdocFailures, VpErrorCode } from './vp-error';
 
 // OID4VP's mdoc profile (ISO/IEC 18013-7 Annex B) SessionTranscript: a
 // Tag-24-wrapped CBOR array
@@ -38,20 +38,6 @@ export interface MdocPresentationResult {
   error?: string;
   // Why it failed, when the failed @auth0/mdl checks say.
   code?: VpErrorCode;
-}
-
-// Failed @auth0/mdl check names -> a stable code. Validity first, as for the other
-// formats: an expired MSO is the reason the holder can act on.
-function classifyMdocFailures(checks: string[]): VpErrorCode {
-  const has = (re: RegExp) => checks.some((c) => re.test(c));
-  if (has(/must be valid at the time of verification|within the validity period/i)) return 'EXPIRED';
-  // The device signature/MAC covers the session transcript, so a wrong nonce,
-  // client_id or response_uri fails here too.
-  if (has(/^Device (signature|MAC) must be valid|not signed by the device|Device Auth must contain/i)) {
-    return 'HOLDER_BINDING_FAILED';
-  }
-  if (has(/^Device Response must include/i)) return 'MALFORMED_CREDENTIAL';
-  return 'SIGNATURE_INVALID';
 }
 
 // Verifies a CBOR DeviceResponse (base64url-encoded vp_token) — issuer
