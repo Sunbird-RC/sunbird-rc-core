@@ -187,9 +187,16 @@ describe('CredentialsService', () => {
     itPdf('should get a credential in PDF', async () => {
       const templatePayload = generateRenderingTemplatePayload(newCred.credentialSchemaId, "1.0.0")
       const template = await httpSerivce.axiosRef.post(`${process.env.SCHEMA_BASE_URL}/template`, templatePayload);
-      const cred = await service.getCredentialById(newCred.credential?.id, template.data.template.templateId, null, RENDER_OUTPUT.PDF);
+      const cred: any = await service.getCredentialById(newCred.credential?.id, template.data.template.templateId, null, RENDER_OUTPUT.PDF);
       expect(cred).toBeDefined()
-    });
+      // wkhtmltopdf renders asynchronously and returns a stream. Read it to the end so a render
+      // failure fails this test, instead of surfacing as an unhandled error in a later one.
+      const chunks: Buffer[] = [];
+      await new Promise<void>((resolve, reject) => {
+        cred.on('data', (c: Buffer) => chunks.push(c)).on('end', resolve).on('error', reject);
+      });
+      expect(Buffer.concat(chunks).subarray(0, 4).toString()).toBe('%PDF');
+    }, 30000);
 
     it('should get a credential in STRING', async () => {
       const cred = await service.getCredentialById(newCred.credential?.id, null, null, RENDER_OUTPUT.STRING);
