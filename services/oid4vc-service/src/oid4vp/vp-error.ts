@@ -21,7 +21,6 @@ export class VpError extends Error {
     readonly code: VpErrorCode,
     message: string,
     name?: string,
-    readonly detail?: string,
   ) {
     super(message);
     if (name) this.name = name;

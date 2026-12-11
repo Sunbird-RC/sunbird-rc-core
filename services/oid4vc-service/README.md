@@ -747,8 +747,10 @@ curl -s http://localhost:3400/vp/status/<transaction_id>
 }
 ```
 
-A final result (verified or failed) is returned once, then the transaction is
-deleted (a second poll is `404`); a `pending` result stays readable.
+A final result (verified or failed) stays readable until the transaction
+expires. `GET /vp/status/:id?consume=true` returns it once and then deletes the
+transaction (a second read is `404`), for a verifier that must retain nothing.
+A `pending` result is never consumed.
 
 **Failed results** keep the legacy free-text `error` and add a stable
 `errorCode` (and `errorCode` on the failing `credentials[]` entry). Verifiers

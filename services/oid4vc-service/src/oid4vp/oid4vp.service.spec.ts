@@ -1289,12 +1289,16 @@ describe('Oid4vpService — submitResponse', () => {
       await expectForbidden((await submitLdp({ validFrom: 'NOK' })).run(), 'embedded VC not yet valid');
     });
 
-    it('accepts a valid ldp_vc and reports its validity dates', async () => {
-      const { run, key } = await submitLdp({}, { issuanceDate: iso(-3600), expirationDate: iso(3600) });
+    it('accepts a valid ldp_vc and reports the validity window credentials-service returned', async () => {
+      const { run, key } = await submitLdp({});
+      const window = { notBefore: iso(-3600), notAfter: iso(3600) };
+      credentials.verify.mockResolvedValue({
+        checks: [{ proof: 'OK', revoked: 'OK', expired: 'OK', validFrom: 'OK' }],
+        validity: window,
+      });
       await expect(run()).resolves.toEqual({ redirect_uri: null, status: 'ok' });
       const { credentials: reports } = (await store.get<any>(key)).result;
-      expect(reports[0].validFrom).toBeTruthy();
-      expect(reports[0].validUntil).toBeTruthy();
+      expect(reports[0]).toMatchObject({ validFrom: window.notBefore, validUntil: window.notAfter });
     });
 
     it('rejects an expired / not-yet-valid SD-JWT VC', async () => {
@@ -1389,6 +1393,8 @@ describe('Oid4vpService — submitResponse', () => {
       const { state, key, id } = await seedTxn();
       await service.submitResponse({ state, error: 'access_denied', error_description: '  no\nmatching\tcredential\u0007 ' });
       expect((await store.get<any>(key)).result.errorDetail).toBe('no matching credential');
+      // the legacy free-text `error` carries the sanitised text too, never the raw one
+      expect((await store.get<any>(key)).result.error).toBe('access_denied: no matching credential');
       const status: any = await service.getStatus(id);
       expect(status.errorDetail).toBe('no matching credential');
     });
@@ -1427,6 +1433,49 @@ describe('Oid4vpService — submitResponse', () => {
       const result = await failed(key, () => service.submitResponse({ state }));
       expect(result.error).toBe('Error: missing vp_token');
       expect(result.errorCode).toBe('MALFORMED_CREDENTIAL');
+    });
+
+    it('credentials-service outage on an embedded VC: no errorCode, not SIGNATURE_INVALID', async () => {
+      const { run, key } = await ldp();
+      credentials.verify
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] })
+        .mockResolvedValueOnce({ errors: ['Error verifying credential'] });
+      const result = await failed(key, run);
+      expect(result).not.toHaveProperty('errorCode');
+      expect(result.credentials[0]).not.toHaveProperty('errorCode');
+      expect(result.error).toBe('Error: credential verification could not be completed');
+    });
+
+    it('credentials-service reporting an uncoded failure (identity outage): no errorCode', async () => {
+      const { run, key } = await ldp();
+      credentials.verify
+        .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] })
+        .mockResolvedValueOnce({ checks: [{ proof: 'NOK' }], errors: [{ message: 'Error verifying JWT' }] });
+      const result = await failed(key, run);
+      expect(result).not.toHaveProperty('errorCode');
+    });
+
+    it('credentials-service outage on the VP holder-binding call: no errorCode', async () => {
+      const { run, key } = await ldp();
+      credentials.verify.mockResolvedValueOnce({ errors: ['Error verifying credential'] });
+      const result = await failed(key, run);
+      expect(result).not.toHaveProperty('errorCode');
+    });
+
+    it('mdoc failures keep the code verifyMdocPresentation classified them with', async () => {
+      const service = makeService();
+      const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'mso_mdoc' }] } });
+      (buildSessionTranscript as jest.Mock).mockReturnValue(Buffer.from('transcript'));
+      (verifyMdocPresentation as jest.Mock).mockResolvedValue({
+        verified: false,
+        documents: [],
+        error: 'The MSO must be valid at the time of verification',
+        code: 'EXPIRED',
+      });
+      const result = await failed(key, () =>
+        service.submitResponse({ state, vp_token: JSON.stringify({ c: ['bW9ja19tZG9j'] }), mdoc_generated_nonce: 'mgn-1' }),
+      );
+      expect(result.errorCode).toBe('EXPIRED');
     });
 
     it('SIGNATURE_INVALID on a bad embedded VC proof, on the transaction and on the credential entry', async () => {
@@ -1662,11 +1711,14 @@ describe('Oid4vpService — submitResponse', () => {
       expect(await service.getStatus(id)).toEqual({ status: 'pending' });
     });
 
-    it('POST /vp/response then status: returns credentials[] once, second read is not found', async () => {
+    it('POST /vp/response then status: credentials[] with the dates credentials-service judged', async () => {
       const service = makeService();
       const { id, state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
       const sdJwt = `${fakeJwt({ vct: 'TestVct', iss: 'did:web:issuer.example', sub: 'did:rcw:holder-1', exp: 4102444800, nbf: 1700000000 })}~`;
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK' }] });
+      credentials.verify.mockResolvedValue({
+        checks: [{ proof: 'OK' }],
+        validity: { notBefore: '2023-11-14T22:13:20.000Z', notAfter: '2100-01-01T00:00:00.000Z' },
+      });
       dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
       await service.submitResponse({ state, vp_token: JSON.stringify({ c: [sdJwt] }) });
 
@@ -1685,13 +1737,43 @@ describe('Oid4vpService — submitResponse', () => {
           checks: { signature: 'OK', validity: 'OK', status: 'NOT_CHECKED' },
         },
       ]);
+      // readable again until the TTL
+      expect(await service.getStatus(id)).toEqual(status);
+    });
 
+    it('the report dates are null when credentials-service returns no validity window', async () => {
+      const service = makeService();
+      const { id, state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK' }] });
+      dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
+      await service.submitResponse({ state, vp_token: JSON.stringify({ c: [`${fakeJwt({ vct: 'T', exp: 4102444800 })}~`] }) });
+      const status: any = await service.getStatus(id);
+      expect(status.credentials[0]).toMatchObject({ validFrom: null, validUntil: null });
+    });
+
+    it('consume=true: a final result is returned once, the second read is not found', async () => {
+      const service = makeService();
+      const { id, state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
+      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK' }] });
+      dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
+      await service.submitResponse({ state, vp_token: JSON.stringify({ c: [`${fakeJwt({ vct: 'T' })}~`] }) });
+
+      expect(((await service.getStatus(id, true)) as any).status).toBe('verified');
+      await expect(service.getStatus(id, true)).rejects.toThrow(NotFoundException);
       await expect(service.getStatus(id)).rejects.toThrow(NotFoundException);
       // the state index goes with it, so a late/replayed wallet post cannot resurrect it
       await expect(service.submitResponse({ state, vp_token: '{}' })).rejects.toThrow();
     });
 
-    it('a failed result is also single-read and carries the failing credential', async () => {
+    it('consume=true on a pending transaction does not consume it', async () => {
+      const service = makeService();
+      const { id, state } = await seedTxn();
+      expect(await service.getStatus(id, true)).toEqual({ status: 'pending' });
+      expect(await service.getStatus(id, true)).toEqual({ status: 'pending' });
+      expect(await store.get(`oid4vp:state:${state}`)).not.toBeNull();
+    });
+
+    it('a failed result carries the failing credential and stays readable', async () => {
       const service = makeService();
       const { id, state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
       const sdJwt = `${fakeJwt({ vct: 'TestVct', exp: 1 })}~`;
@@ -1705,10 +1787,10 @@ describe('Oid4vpService — submitResponse', () => {
         checks: { signature: 'OK', validity: 'FAILED', status: 'OK' },
         error: 'embedded VC expired',
       });
-      await expect(service.getStatus(id)).rejects.toThrow(NotFoundException);
+      expect(await service.getStatus(id)).toEqual(status);
     });
 
-    it('failed status exposes errorCode next to the legacy error text, and drops the state index too', async () => {
+    it('failed status exposes errorCode next to the legacy error text; consume drops the state index too', async () => {
       const service = makeService();
       const { id, state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'vc+sd-jwt' }] } });
       const sdJwt = `${fakeJwt({ vct: 'TestVct', exp: 1 })}~`;
@@ -1723,6 +1805,8 @@ describe('Oid4vpService — submitResponse', () => {
         errorCode: 'EXPIRED',
       });
       expect(status.credentials[0]).toMatchObject({ error: 'embedded VC expired', errorCode: 'EXPIRED' });
+      expect(await store.get(`oid4vp:state:${state}`)).not.toBeNull();
+      await service.getStatus(id, true);
       expect(await store.get(`oid4vp:state:${state}`)).toBeNull();
     });
 

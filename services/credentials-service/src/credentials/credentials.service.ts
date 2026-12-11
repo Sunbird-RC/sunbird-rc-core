@@ -252,7 +252,8 @@ export class CredentialsService implements OnModuleInit {
       try {
         did = await this.identityUtilsService.resolveDID(issuerId);
       } catch (e) {
-        throw new VerifyError(e?.message ?? 'issuer DID could not be resolved', 'ISSUER_KEY_UNRESOLVED');
+        // Only an unknown DID is an unresolvable issuer; an identity-service outage stays unclassified.
+        throw e instanceof NotFoundException ? new VerifyError(e.message, 'ISSUER_KEY_UNRESOLVED') : e;
       }
       const credVerificationMethod = (credToVerify?.proof || {})[Object.keys(credToVerify?.proof || {})
         .find(d => d.indexOf("verificationMethod") > -1)]
@@ -322,8 +323,18 @@ export class CredentialsService implements OnModuleInit {
         ...this.buildVerifyResult(status, st, proofOk, validity.expired, validity.validFrom, {
           ...(replay.checked && { replay: replay.ok ? 'OK' : 'NOK' }),
         }),
+        validity: { notBefore: validity.notBefore, notAfter: validity.notAfter },
         ...(!results?.verified
-          ? { errors: [{ message: 'Proof verification failed', code: 'SIGNATURE_INVALID' }] }
+          ? {
+              errors: [
+                {
+                  message: 'Proof verification failed',
+                  // The library also fails the proof of an expired credential, so with the
+                  // dates out of window the cause is not known; checks.expired/validFrom say which.
+                  ...(validity.expired === 'OK' && validity.validFrom === 'OK' && { code: 'SIGNATURE_INVALID' }),
+                },
+              ],
+            }
           : {}),
       };
     } catch (e) {
@@ -348,21 +359,33 @@ export class CredentialsService implements OnModuleInit {
   // W3C VC dates (`expirationDate`/`validUntil`, `issuanceDate`/`validFrom`)
   // into one verdict. For jwt_vc_json the VC lives under payload.vc, so the
   // outer claims must be passed separately or they are never read. Either
-  // source being out of window fails the check. An unparseable value fails
-  // closed (NOK) rather than being silently skipped. The clock skew
+  // source being out of window fails the check. A value that does not parse is
+  // ignored: it neither fails the check nor sets a bound. The clock skew
   // (VERIFY_CLOCK_SKEW_SECONDS) only forgives a start date a little in the
-  // future; an end date in the past is expired.
-  private checkValidity(outer: any, vc: any): { expired: 'OK' | 'NOK'; validFrom: 'OK' | 'NOK' } {
+  // future; an end date in the past is expired. `notBefore`/`notAfter` are the
+  // window the verdict was judged against (latest start, earliest end), ISO-8601,
+  // or null when the credential carries no such date.
+  private checkValidity(
+    outer: any,
+    vc: any,
+  ): { expired: 'OK' | 'NOK'; validFrom: 'OK' | 'NOK'; notBefore: string | null; notAfter: string | null } {
     const ms = (v: any, epochSeconds = false): number | undefined =>
       v === undefined || v === null ? undefined : epochSeconds ? Number(v) * 1000 : Date.parse(v);
-    const defined = (xs: Array<number | undefined>) => xs.filter((x): x is number => x !== undefined);
+    const defined = (xs: Array<number | undefined>) =>
+      xs.filter((x): x is number => x !== undefined && !Number.isNaN(x));
     const ends = defined([ms(outer?.exp, true), ms(vc?.expirationDate), ms(vc?.validUntil)]);
     const starts = defined([ms(outer?.nbf, true), ms(outer?.iat, true), ms(vc?.validFrom), ms(vc?.issuanceDate)]);
     const now = Date.now();
     const skew = this.clockSkewMs();
+    const iso = (t?: number): string | null => {
+      const d = new Date(t ?? NaN);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    };
     return {
-      expired: ends.some((t) => Number.isNaN(t) || t < now) ? 'NOK' : 'OK',
-      validFrom: starts.some((t) => Number.isNaN(t) || t > now + skew) ? 'NOK' : 'OK',
+      expired: ends.some((t) => t < now) ? 'NOK' : 'OK',
+      validFrom: starts.some((t) => t > now + skew) ? 'NOK' : 'OK',
+      notBefore: iso(starts.length ? Math.max(...starts) : undefined),
+      notAfter: iso(ends.length ? Math.min(...ends) : undefined),
     };
   }
 
@@ -372,10 +395,16 @@ export class CredentialsService implements OnModuleInit {
   // verdict: SIGNATURE_INVALID.
   private classifyIdentityError(message = ''): VerifyErrorCode | undefined {
     if (/^Error verifying (JWT|SD-JWT|mdoc)$/.test(message)) return undefined;
-    if (/No kid header or DID given|No verification method matching kid|No JWK verification method/.test(message)) {
+    // identity-service's own database failing is an outage, not a verdict.
+    if (/^Error fetching DID: .+ from db/.test(message)) return undefined;
+    if (
+      /No kid header or DID given|No verification method matching kid|No JWK verification method|^DID: .+ not found|^Error fetching DID: .+ from web/.test(
+        message,
+      )
+    ) {
       return 'ISSUER_KEY_UNRESOLVED';
     }
-    if (/Invalid Compact JWS|Invalid Token or Protected Header|Invalid JWT|Unexpected token|Unexpected end of JSON/i.test(message)) {
+    if (/Invalid Compact JWS|Invalid Token or Protected Header|Invalid JWT|Unexpected token|Unexpected end of JSON|No documents in mdoc/i.test(message)) {
       return 'MALFORMED_CREDENTIAL';
     }
     return 'SIGNATURE_INVALID';
@@ -441,7 +470,7 @@ export class CredentialsService implements OnModuleInit {
       // their own outer claims (a nested `vc`, if any, is read too).
       const kbFailed = !verified && /KB-JWT|Key Binding|cnf\./i.test(identityError ?? '');
       const validity = isMdoc
-        ? { expired: 'OK' as const, validFrom: 'OK' as const }
+        ? { expired: 'OK' as const, validFrom: 'OK' as const, notBefore: null, notAfter: null }
         : isSdJwt
           ? this.checkValidity(claims, claims?.vc ?? claims)
           : this.checkValidity(tokenClaims, claims);
@@ -475,6 +504,7 @@ export class CredentialsService implements OnModuleInit {
             replay: verified ? 'OK' : 'NOK',
           }),
         }),
+        validity: { notBefore: validity.notBefore, notAfter: validity.notAfter },
         ...(mdocDocType ? { docType: mdocDocType } : {}),
         // identity-service's reason (e.g. unknown kid, bad signature) passes
         // through verbatim, with a stable code when it can be classified.

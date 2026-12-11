@@ -65,33 +65,7 @@ interface ExtractedCredential {
   claims: Record<string, any>;
   subjectId?: string;
   issuer?: string;
-  notBefore?: number;
-  notAfter?: number;
 }
-
-const toMs = (v: any, epochSeconds = false): number | undefined =>
-  v === undefined || v === null ? undefined : epochSeconds ? Number(v) * 1000 : Date.parse(v);
-
-// Folds JWT numeric claims and W3C date fields into one window: the latest
-// not-before and the earliest not-after of whatever is present.
-function validityWindow(jwt: any, vc: any): { notBefore?: number; notAfter?: number } {
-  const bound = (xs: Array<number | undefined>, pick: (...n: number[]) => number) => {
-    const d = xs.filter((x): x is number => x !== undefined);
-    return d.length ? pick(...d) : undefined;
-  };
-  return {
-    notBefore: bound(
-      [toMs(jwt?.nbf, true), toMs(jwt?.iat, true), toMs(vc?.validFrom), toMs(vc?.issuanceDate)],
-      Math.max,
-    ),
-    notAfter: bound([toMs(jwt?.exp, true), toMs(vc?.validUntil), toMs(vc?.expirationDate)], Math.min),
-  };
-}
-
-const toIso = (ms?: number): string | null => {
-  const d = new Date(ms ?? NaN);
-  return isNaN(d.getTime()) ? null : d.toISOString();
-};
 
 const issuerId = (i: any): string | undefined => (typeof i === 'string' ? i : i?.id);
 
@@ -310,14 +284,12 @@ export class Oid4vpService {
     // it, rather than failing it as a malformed presentation.
     if (body.error && !body.vp_token) {
       const code = /^[A-Za-z0-9_.-]{1,64}$/.test(String(body.error)) ? String(body.error) : 'invalid_wallet_error';
-      const description =
-        typeof body.error_description === 'string' ? body.error_description.slice(0, 180) : '';
       const detail = cleanDescription(body.error_description);
       const result = {
         verified: false,
         checks: {},
         walletError: code,
-        error: description ? `${code}: ${description}` : code,
+        error: detail ? `${code}: ${detail}` : code,
         // A holder's decline gets the stable code the web verifier keys on.
         ...(code === 'access_denied' ? { errorCode: 'PRESENTATION_DECLINED' } : {}),
         ...(code === 'access_denied' && detail ? { errorDetail: detail } : {}),
@@ -456,7 +428,6 @@ export class Oid4vpService {
       if (err instanceof VpError && err.code === 'EXPIRED') checks.expiry = 'NOK';
       const result = { verified: false, checks, error: `${err}` };
       const errorCode = err instanceof VpError ? err.code : undefined;
-      const errorDetail = err instanceof VpError ? err.detail : undefined;
       await this.store.set(
         key,
         {
@@ -465,7 +436,6 @@ export class Oid4vpService {
           result: {
             ...result,
             ...(errorCode ? { errorCode } : {}),
-            ...(errorDetail ? { errorDetail } : {}),
             credentials: credentialReports,
           },
         },
@@ -500,7 +470,7 @@ export class Oid4vpService {
       const responseUri = txn.requestObject?.response_uri;
       const transcript = buildSessionTranscript(mdocGeneratedNonce, clientId, responseUri, txn.nonce);
       const mdocResult = await verifyMdocPresentation(entry, transcript);
-      if (!mdocResult.verified) throw new VpError('SIGNATURE_INVALID', `mdoc presentation invalid: ${mdocResult.error}`);
+      if (!mdocResult.verified) throw new VpError(mdocResult.code ?? 'SIGNATURE_INVALID', `mdoc presentation invalid: ${mdocResult.error}`);
       if (!mdocResult.documents.length) throw new VpError('MALFORMED_CREDENTIAL', 'no documents in mdoc presentation');
 
       // @auth0/mdl's Verifier.verify() already covers, in one call: the
@@ -745,7 +715,13 @@ export class Oid4vpService {
       challenge: txn.nonce,
       domain: txn.clientId,
     });
-    if (vpVerifyRes?.checks?.[0]?.proof !== 'OK') throw new VpError('HOLDER_BINDING_FAILED', 'ldp_vc presentation invalid');
+    if (vpVerifyRes?.checks?.[0]?.proof !== 'OK') {
+      // No verdict at all (credentials-service unreachable): not a binding failure.
+      if (!vpVerifyRes?.checks?.length && vpVerifyRes?.errors?.length && !vpVerifyRes.errors[0]?.code) {
+        throw new Error('presentation verification could not be completed');
+      }
+      throw new VpError('HOLDER_BINDING_FAILED', 'ldp_vc presentation invalid');
+    }
     checks.holderSignature = 'OK';
 
     const embedded = this.extractCredentials(entry);
@@ -881,53 +857,60 @@ export class Oid4vpService {
     const reported: VpErrorCode | undefined = (VP_ERROR_CODES as readonly string[]).includes(reportedCode)
       ? reportedCode
       : undefined;
+    // An error with no code and no key-binding verdict is credentials-service (or the
+    // network to it) failing, not a verdict on the credential: it gets no errorCode.
+    const unavailable = !signatureOk && c.replay !== 'NOK' && !reported && !!verifyRes?.errors?.length;
     // Validity before signature: the VC library also fails the proof of an
     // expired credential, and "expired" is the reason the holder can act on.
-    const failure: { message: string; code: VpErrorCode } | null = expired
+    const failure: { message: string; code?: VpErrorCode } | null = expired
       ? { message: 'embedded VC expired', code: 'EXPIRED' }
       : notYetValid
         ? { message: 'embedded VC not yet valid', code: 'NOT_YET_VALID' }
-        : !signatureOk
-          ? {
-              message: signatureError,
-              // credentials-service reports replay 'NOK' only when the SD-JWT
-              // key-binding (KB-JWT nonce/audience/signature) check failed.
-              code: c.replay === 'NOK' ? 'HOLDER_BINDING_FAILED' : reported ?? 'SIGNATURE_INVALID',
-            }
-          : revoked
-            ? { message: suspended ? 'embedded VC revoked or suspended' : 'embedded VC revoked', code: 'REVOKED' }
-            : statusRejected
-              ? { message: 'embedded VC status could not be verified', code: 'STATUS_UNVERIFIED' }
-              : null;
+        : unavailable
+          ? { message: 'credential verification could not be completed' }
+          : !signatureOk
+            ? {
+                message: signatureError,
+                // credentials-service reports replay 'NOK' only when the SD-JWT
+                // key-binding (KB-JWT nonce/audience/signature) check failed.
+                code: c.replay === 'NOK' ? 'HOLDER_BINDING_FAILED' : reported ?? 'SIGNATURE_INVALID',
+              }
+            : revoked
+              ? { message: suspended ? 'embedded VC revoked or suspended' : 'embedded VC revoked', code: 'REVOKED' }
+              : statusRejected
+                ? { message: 'embedded VC status could not be verified', code: 'STATUS_UNVERIFIED' }
+                : null;
     const types = ([] as string[]).concat(vc.types || []);
     reports.push({
       queryId,
       format: vc.format,
       issuer: vc.issuer ?? null,
       type: vc.vct ?? types[types.length - 1] ?? null,
-      validFrom: toIso(vc.notBefore),
-      validUntil: toIso(vc.notAfter),
+      // The window credentials-service judged `checks.validity` against, so the two agree.
+      validFrom: verifyRes?.validity?.notBefore ?? null,
+      validUntil: verifyRes?.validity?.notAfter ?? null,
       checks: {
         signature: signatureOk ? 'OK' : 'FAILED',
         validity: expired || notYetValid ? 'FAILED' : 'OK',
         status: revoked ? 'FAILED' : statusOk ? 'OK' : 'NOT_CHECKED',
       },
-      ...(failure ? { error: failure.message, errorCode: failure.code } : {}),
+      ...(failure ? { error: failure.message, ...(failure.code ? { errorCode: failure.code } : {}) } : {}),
     });
-    if (failure) throw new VpError(failure.code, failure.message);
+    if (failure) throw failure.code ? new VpError(failure.code, failure.message) : new Error(failure.message);
   }
 
-  // Pending results are returned as-is. A final result (verified or failed) is
-  // single-read: getdel is atomic, so concurrent polls can't both consume it,
-  // and the state index goes with it. A second read is a 404.
-  async getStatus(id: string) {
+  // A result stays readable until its TTL. With `consume`, a final result (verified
+  // or failed) is single-read instead: getdel is atomic, so concurrent polls can't
+  // both consume it, and the state index goes with it. A second read is a 404.
+  // A pending result is never consumed.
+  async getStatus(id: string, consume = false) {
     const key = `oid4vp:txn:${id}`;
     const txn = await this.store.get<VpTxn>(key);
     if (!txn) throw new NotFoundException('VP transaction not found');
     if (txn.status === 'pending') return { status: txn.status };
-    const final = await this.store.getdel<VpTxn>(key);
+    const final = consume ? await this.store.getdel<VpTxn>(key) : txn;
     if (!final) throw new NotFoundException('VP transaction not found');
-    await this.store.del(`oid4vp:state:${final.state}`);
+    if (consume) await this.store.del(`oid4vp:state:${final.state}`);
     return { status: final.status, ...(final.result || {}) };
   }
 
@@ -1048,7 +1031,6 @@ export class Oid4vpService {
           }
           const vct = claims.vct;
           const issuer = issuerId(claims.iss);
-          const window = validityWindow(claims, claims);
           delete claims._sd;
           delete claims._sd_alg;
           const disclosed: Record<string, any> = { ...claims };
@@ -1075,7 +1057,6 @@ export class Oid4vpService {
             claims: disclosed,
             subjectId: disclosed?.sub,
             issuer,
-            ...window,
             disclosedNames,
           };
         }
@@ -1095,7 +1076,6 @@ export class Oid4vpService {
           claims: subject,
           subjectId: subject?.id || claims.sub,
           issuer: issuerId(claims.iss ?? inner.issuer),
-          ...validityWindow(claims, inner),
         };
       }
       // ldp_vc object
@@ -1107,7 +1087,6 @@ export class Oid4vpService {
         claims: subject,
         subjectId: subject?.id,
         issuer: issuerId(vc.issuer),
-        ...validityWindow(undefined, vc),
       };
     });
   }

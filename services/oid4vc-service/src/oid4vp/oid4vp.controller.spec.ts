@@ -105,7 +105,14 @@ describe('Oid4vpController', () => {
 
       const result = controller.getStatus('tx-1');
       expect(result).toBe(expected);
-      expect(oid4vp.getStatus).toHaveBeenCalledWith('tx-1');
+      expect(oid4vp.getStatus).toHaveBeenCalledWith('tx-1', false);
+    });
+
+    it('passes consume only for ?consume=true', () => {
+      controller.getStatus('tx-1', 'true');
+      expect(oid4vp.getStatus).toHaveBeenLastCalledWith('tx-1', true);
+      controller.getStatus('tx-1', 'false');
+      expect(oid4vp.getStatus).toHaveBeenLastCalledWith('tx-1', false);
     });
   });
 });

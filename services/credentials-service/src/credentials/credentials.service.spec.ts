@@ -21,7 +21,7 @@ import { RENDER_OUTPUT } from './enums/renderOutput.enum';
 import { TerminusModule } from '@nestjs/terminus';
 import { HttpModule, HttpService } from '@nestjs/axios';
 import { execSync } from 'child_process';
-import { Logger, NotFoundException } from '@nestjs/common';
+import { InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { DOCUMENTS } from './documents';
 import * as crypto from 'crypto';
 
@@ -639,8 +639,36 @@ describe('CredentialsService — mocked unit branches', () => {
       expect((await verifyJwtWith({ exp: nowS() + 3600, vc: {} })).expired).toBe('OK');
     });
 
-    it('an unparseable validity date fails closed', async () => {
-      expect((await verifyJwtWith({ vc: { expirationDate: 'not-a-date' } })).expired).toBe('NOK');
+    it('an unparseable validity date is ignored: it neither fails the check nor sets a bound', async () => {
+      const bad = await verifyJwtWith({ vc: { expirationDate: 'not-a-date', issuanceDate: 'nope' } });
+      expect(bad).toMatchObject({ expired: 'OK', validFrom: 'OK' });
+      // a parseable date next to it still counts
+      const past = new Date(Date.now() - 3600_000).toISOString();
+      expect((await verifyJwtWith({ vc: { expirationDate: 'not-a-date', validUntil: past } })).expired).toBe('NOK');
+    });
+
+    describe('validity window in the result', () => {
+      const run = async (payload: any) => {
+        const verifyJwt = jest.fn().mockResolvedValue({ verified: true, payload });
+        const service = await makeService({ identityUtilsService: { verifyJwt } });
+        return ((await service.verifyCredential('a.b.c')) as any).validity;
+      };
+
+      it('is the latest start and the earliest end of the outer claims and the VC dates', async () => {
+        const iso = (s: number) => new Date(s * 1000).toISOString();
+        const w = await run({
+          nbf: 1_700_000_000,
+          iat: 1_700_000_500,
+          exp: 4_102_444_800,
+          vc: { issuanceDate: iso(1_600_000_000), validUntil: iso(4_000_000_000) },
+        });
+        expect(w).toEqual({ notBefore: iso(1_700_000_500), notAfter: iso(4_000_000_000) });
+      });
+
+      it('is null for a date the credential does not carry or that does not parse', async () => {
+        expect(await run({ vc: {} })).toEqual({ notBefore: null, notAfter: null });
+        expect(await run({ vc: { expirationDate: 'not-a-date' } })).toEqual({ notBefore: null, notAfter: null });
+      });
     });
 
     it('SD-JWT: the flat outer exp / nbf claims are checked too', async () => {
@@ -767,12 +795,35 @@ describe('CredentialsService — mocked unit branches', () => {
       expect(((await thrown.verifyCredential('a.b.c')) as any).errors).toEqual([{ message: 'boom' }]);
     });
 
-    it('ldp: ISSUER_KEY_UNRESOLVED when the issuer DID cannot be resolved', async () => {
-      const resolveDID = jest.fn().mockRejectedValue(new Error('Error resolving DID'));
+    it('ldp: ISSUER_KEY_UNRESOLVED when the issuer DID is unknown to identity-service', async () => {
+      const resolveDID = jest.fn().mockRejectedValue(new NotFoundException('DID did:x:1 not found'));
       const service = await makeService({ identityUtilsService: { resolveDID } });
       const cred: any = { issuer: 'did:x:1', proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' } };
       const r: any = await service.verifyCredential(cred);
-      expect(r.errors).toEqual([{ message: 'Error resolving DID', code: 'ISSUER_KEY_UNRESOLVED' }]);
+      expect(r.errors).toEqual([{ message: 'DID did:x:1 not found', code: 'ISSUER_KEY_UNRESOLVED' }]);
+    });
+
+    it('ldp: an identity-service outage while resolving the issuer has no code', async () => {
+      const resolveDID = jest.fn().mockRejectedValue(new InternalServerErrorException('Error resolving DID'));
+      const service = await makeService({ identityUtilsService: { resolveDID } });
+      const cred: any = { issuer: 'did:x:1', proof: { type: 'Ed25519Signature2020', verificationMethod: 'did:x:1#k' } };
+      const r: any = await service.verifyCredential(cred);
+      expect(r.errors).toEqual([{ message: 'Error resolving DID' }]);
+    });
+
+    it('JWT: unknown or unfetchable issuer DID is ISSUER_KEY_UNRESOLVED; identity-service db failure has no code', async () => {
+      expect((await jwtResult({ verified: false, error: 'DID: did:x:1 not found' })).errors[0].code).toBe('ISSUER_KEY_UNRESOLVED');
+      expect((await jwtResult({ verified: false, error: 'Error fetching DID: did:web:x from web' })).errors[0].code).toBe(
+        'ISSUER_KEY_UNRESOLVED',
+      );
+      expect((await jwtResult({ verified: false, error: 'Error fetching DID: did:x:1 from db' })).errors[0]).not.toHaveProperty('code');
+    });
+
+    it('mdoc: "No documents in mdoc" is MALFORMED_CREDENTIAL', async () => {
+      const service = await makeService({
+        identityUtilsService: { verifyMdoc: jest.fn().mockResolvedValue({ verified: false, error: 'No documents in mdoc' }) },
+      });
+      expect(((await service.verifyCredential('mdocbase64')) as any).errors[0].code).toBe('MALFORMED_CREDENTIAL');
     });
 
     it('ldp: ISSUER_KEY_UNRESOLVED when the DID document has no matching verification method', async () => {

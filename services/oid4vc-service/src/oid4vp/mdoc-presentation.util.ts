@@ -1,5 +1,6 @@
 import { cborEncode, DataItem } from '@auth0/mdl/lib/cbor';
 import { Verifier } from '@auth0/mdl';
+import type { VpErrorCode } from './vp-error';
 
 // OID4VP's mdoc profile (ISO/IEC 18013-7 Annex B) SessionTranscript: a
 // Tag-24-wrapped CBOR array
@@ -35,6 +36,22 @@ export interface MdocPresentationResult {
     validUntil?: string;
   }>;
   error?: string;
+  // Why it failed, when the failed @auth0/mdl checks say.
+  code?: VpErrorCode;
+}
+
+// Failed @auth0/mdl check names -> a stable code. Validity first, as for the other
+// formats: an expired MSO is the reason the holder can act on.
+function classifyMdocFailures(checks: string[]): VpErrorCode {
+  const has = (re: RegExp) => checks.some((c) => re.test(c));
+  if (has(/must be valid at the time of verification|within the validity period/i)) return 'EXPIRED';
+  // The device signature/MAC covers the session transcript, so a wrong nonce,
+  // client_id or response_uri fails here too.
+  if (has(/^Device (signature|MAC) must be valid|not signed by the device|Device Auth must contain/i)) {
+    return 'HOLDER_BINDING_FAILED';
+  }
+  if (has(/^Device Response must include/i)) return 'MALFORMED_CREDENTIAL';
+  return 'SIGNATURE_INVALID';
 }
 
 // Verifies a CBOR DeviceResponse (base64url-encoded vp_token) — issuer
@@ -53,7 +70,7 @@ export async function verifyMdocPresentation(
   try {
     bytes = Buffer.from(deviceResponseBase64url, 'base64url');
   } catch (err) {
-    return { verified: false, documents: [], error: `Malformed DeviceResponse: ${err}` };
+    return { verified: false, documents: [], error: `Malformed DeviceResponse: ${err}`, code: 'MALFORMED_CREDENTIAL' };
   }
   const failures: any[] = [];
   const onCheck = (result: any) => {
@@ -68,10 +85,11 @@ export async function verifyMdocPresentation(
       onCheck,
     });
   } catch (err) {
-    return { verified: false, documents: [], error: `${err}` };
+    return { verified: false, documents: [], error: `${err}`, code: 'MALFORMED_CREDENTIAL' };
   }
   if (failures.length) {
-    return { verified: false, documents: [], error: failures.map((f: any) => f.check).join('; ') };
+    const names: string[] = failures.map((f: any) => String(f.check));
+    return { verified: false, documents: [], error: names.join('; '), code: classifyMdocFailures(names) };
   }
   const documents = (parsed.documents || []).map((doc: any) => {
     const claims: Record<string, Record<string, any>> = {};
