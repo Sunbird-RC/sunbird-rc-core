@@ -1600,7 +1600,8 @@ describe('Oid4vpService — submitResponse', () => {
       expect(kb.errorCode).toBe('HOLDER_BINDING_FAILED');
       expect(kb.error).toBe('Error: SD-JWT+KB presentation invalid (signature, nonce, or audience)');
       expect((await run({ checks: [{ proof: 'NOK' }] })).errorCode).toBe('SIGNATURE_INVALID');
-      expect((await run({ errors: ['Error verifying credential'] })).errorCode).toBe('SIGNATURE_INVALID');
+      // credentials-service unreachable: no verdict, so no errorCode
+      expect((await run({ errors: ['Error verifying credential'] })).errorCode).toBeUndefined();
     });
 
     it('mso_mdoc: failed presentation -> SIGNATURE_INVALID; missing mdoc_generated_nonce -> MALFORMED_CREDENTIAL', async () => {

@@ -859,7 +859,7 @@ export class Oid4vpService {
       : undefined;
     // An error with no code and no key-binding verdict is credentials-service (or the
     // network to it) failing, not a verdict on the credential: it gets no errorCode.
-    const unavailable = !signatureOk && c.replay !== 'NOK' && !reported && !!verifyRes?.errors?.length;
+    const unavailable = !signatureOk && c.replay !== 'NOK' && !reportedCode && !!verifyRes?.errors?.length;
     // Validity before signature: the VC library also fails the proof of an
     // expired credential, and "expired" is the reason the holder can act on.
     const failure: { message: string; code?: VpErrorCode } | null = expired
