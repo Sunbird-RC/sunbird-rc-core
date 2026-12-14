@@ -102,6 +102,28 @@ describe('RegistryClient attestation check', () => {
     expect(sources[1].record).toBeUndefined();
   });
 
+  it('finds an approved related record that is not among the first 100 results', async () => {
+    process.env.REGISTRY_REQUIRED_ATTESTATIONS = 'Marksheet.marksAttestation';
+    const unapproved = Array.from({ length: 100 }, (_, i) => ({ year: 2100 + i, marksAttestation: [pending] }));
+    const rows: Record<string, Record<string, any>[]> = {
+      Learner: [{ mobile: '9000000001' }],
+      Marksheet: [...unapproved, { year: 2025, marksAttestation: [approved] }],
+    };
+    // Answers like the registry: the request's offset and limit are applied before
+    // anything is returned.
+    const http = {
+      post: jest.fn((url: string, body: { offset: number; limit: number }) => {
+        const entity = decodeURIComponent(url.split('/api/v1/')[1].split('/')[0]);
+        return of({ data: (rows[entity] ?? []).slice(body.offset, body.offset + body.limit) });
+      }),
+    };
+
+    const { sources } = await new RegistryClient(http as any).subjectSources('9000000001');
+    expect(sources[1]).toEqual({ entity: 'Marksheet', record: expect.objectContaining({ year: 2025 }) });
+    const marksheetSearches = http.post.mock.calls.filter(([url]) => url.includes('/Marksheet/'));
+    expect(marksheetSearches).toHaveLength(1);
+  });
+
   it('refuses to start on a requirement for an entity it never reads', () => {
     process.env.REGISTRY_REQUIRED_ATTESTATIONS = 'learner.marksAttestation,Learner.idAttestation';
     expect(() => clientWith({})).toThrow(/names learner, which is neither/);

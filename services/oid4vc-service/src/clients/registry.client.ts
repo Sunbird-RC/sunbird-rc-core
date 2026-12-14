@@ -14,6 +14,15 @@ import type { ClaimSource } from '../oid4vci/registry-claims.util';
 const ATTESTED = 'PUBLISHED';
 
 /**
+ * How many related records one search returns. Unapproved records are filtered
+ * out after the search, so a small limit could return only unapproved ones while
+ * an approved one is left out. One request, not pages: the registry's search has
+ * no sort order, so separate pages can repeat or skip records. 2000 is the
+ * registry's own default search limit (`search.limit`).
+ */
+const RELATED_SEARCH_LIMIT = 2000;
+
+/**
  * Reads entity records from the Sunbird RC registry.
  *
  * This exists so wallet self-service issuance can source a credential's claims
@@ -158,7 +167,16 @@ export class RegistryClient {
         return rows[0];
       }),
       ...related.map((spec) =>
-        this.search(spec.entity, { [subjectKey]: { eq: subjectId } })
+        this.search(spec.entity, { [subjectKey]: { eq: subjectId } }, RELATED_SEARCH_LIMIT)
+          .then((rows) => {
+            if (rows.length >= RELATED_SEARCH_LIMIT) {
+              this.logger.warn(
+                `${spec.entity} has ${RELATED_SEARCH_LIMIT} or more records for this subject; ` +
+                  `only ${RELATED_SEARCH_LIMIT} were considered.`,
+              );
+            }
+            return rows;
+          })
           // An entity a deployment has not created answers 4xx. That must not
           // fail issuance of credentials which never needed it: treated as "no
           // records", so the resolver reports any REQUIRED claim it fed as
