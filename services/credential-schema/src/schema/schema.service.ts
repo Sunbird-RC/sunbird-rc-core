@@ -253,15 +253,11 @@ export class SchemaService {
       }
       return credSchema;
     } else {
-      this.logger.log('Schema validation failed', validate.errors.join('\n'));
-      for (const err of validate.errors as DefinedError[]) {
-        this.logger.error(err, err.message);
-      }
-      throw new BadRequestException(
-        `Schema validation failed with the following errors: ${validate.errors.join(
-          '\n',
-        )}`,
-      );
+      const details = (validate.errors as DefinedError[])
+        .map((err) => `${err.instancePath || '/'} ${err.message}`)
+        .join('; ');
+      this.logger.error(`Schema validation failed: ${details}`);
+      throw new BadRequestException(`Schema validation failed: ${details}`);
     }
   }
 

@@ -5,6 +5,7 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { W3CCredential } from 'vc.types';
 import { randomUUID } from 'crypto';
@@ -82,7 +83,8 @@ export class IdentityUtilsService {
       );
       return res.data;
     } catch (err) {
-      this.logger.error('Error verifying JWT: ', err);
+      // message only: the AxiosError carries the request body (the credential).
+      this.logger.error(`Error verifying JWT: ${err?.message ?? err}`);
       return { verified: false, error: 'Error verifying JWT' };
     }
   }
@@ -119,7 +121,7 @@ export class IdentityUtilsService {
       );
       return res.data;
     } catch (err) {
-      this.logger.error('Error verifying SD-JWT: ', err);
+      this.logger.error(`Error verifying SD-JWT: ${err?.message ?? err}`);
       return { verified: false, error: 'Error verifying SD-JWT' };
     }
   }
@@ -155,7 +157,7 @@ export class IdentityUtilsService {
       );
       return res.data;
     } catch (err) {
-      this.logger.error('Error verifying mdoc: ', err);
+      this.logger.error(`Error verifying mdoc: ${err?.message ?? err}`);
       return { verified: false, error: 'Error verifying mdoc' };
     }
   }
@@ -169,6 +171,9 @@ export class IdentityUtilsService {
       return dIDResponse.data as DIDDocument;
     } catch (err) {
       this.logger.error('Error resolving DID: ', err);
+      // identity-service answers 404 for a DID it does not know: that is the issuer
+      // being unresolvable, unlike a transport or server failure.
+      if (err?.response?.status === 404) throw new NotFoundException(`DID ${issuer} not found`);
       throw new InternalServerErrorException('Error resolving DID');
     }
   }

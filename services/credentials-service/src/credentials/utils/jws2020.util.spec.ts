@@ -123,6 +123,45 @@ describe('verifyJsonWebSignature2020', () => {
     });
   });
 
+  describe('proof without a proofPurpose (as sent by Inji)', () => {
+    const signedWithoutPurpose = async () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+      const publicJwk = publicKey.export({ format: 'jwk' }) as any;
+      const vp = buildVp({ challenge: 'n1', domain: 'https://verifier.example/vp/response' });
+      delete vp.proof.proofPurpose;
+      vp.proof.jws = await signJws2020(vp, privateKey, 'EdDSA');
+      return { vp, publicJwk };
+    };
+
+    it('is rejected by default', async () => {
+      const { vp, publicJwk } = await signedWithoutPurpose();
+      const res = await verifyJsonWebSignature2020(vp, publicJwk, 'authentication', documentLoader);
+      expect(res).toEqual({ verified: false, error: "expected proofPurpose 'authentication', got 'undefined'" });
+    });
+
+    it('verifies when allowMissingPurpose is set', async () => {
+      const { vp, publicJwk } = await signedWithoutPurpose();
+      const res = await verifyJsonWebSignature2020(vp, publicJwk, 'authentication', documentLoader, {
+        allowMissingPurpose: true,
+      });
+      expect(res).toEqual({ verified: true });
+    });
+
+    it('still rejects a wrong explicit purpose when allowMissingPurpose is set', async () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+      const vp = buildVp({ challenge: 'n1', domain: 'https://verifier.example/vp/response', proofPurpose: 'assertionMethod' });
+      vp.proof.jws = await signJws2020(vp, privateKey, 'EdDSA');
+      const res = await verifyJsonWebSignature2020(
+        vp,
+        publicKey.export({ format: 'jwk' }) as any,
+        'authentication',
+        documentLoader,
+        { allowMissingPurpose: true },
+      );
+      expect(res.verified).toBe(false);
+    });
+  });
+
   it('rejects a non-detached (embedded payload) JWS', async () => {
     const vp = buildVp({ challenge: 'n1', domain: 'https://verifier.example/vp/response' });
     vp.proof.jws = 'header.payload.signature';
