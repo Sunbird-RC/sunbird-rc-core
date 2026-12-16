@@ -74,6 +74,10 @@ services:
       IDENTITY_BASE_URL: http://identity:3332
       SCHEMA_BASE_URL: http://credential-schema:3333
       CREDENTIAL_SERVICE_BASE_URL: http://credential:3000
+      # Off unless set: run-w3c.sh turns the status list on for the Bitstring Status List suite only.
+      # Own variable names, so STATUS_LIST_* exported in a developer's shell can't change the results.
+      STATUS_LIST_ENABLED: ${CONFORMANCE_STATUS_LIST_ENABLED:-false}
+      STATUS_LIST_BASE_URL: ${CONFORMANCE_STATUS_LIST_BASE_URL:-}
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:3000/health || exit 1" ]
       interval: 5s
