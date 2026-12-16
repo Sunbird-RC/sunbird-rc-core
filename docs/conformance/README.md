@@ -54,7 +54,7 @@ make build scan-images      # build every image, then scan it (needs trivy)
 |---|---|---|
 | W3C VC Data Model 2.0 test suite | Integrated, report only (`conformance.yml`). 29 of 59 pass | `did:key` resolution and VC 2.0 data model gaps. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | W3C Data Integrity EdDSA / ECDSA cryptosuite suites | Integrated, report only (`conformance.yml`). EdDSA 40 of 43, ECDSA 48 of 52 pass (1 pending) | `did:key` resolution. Most verifier passes are rejections of credentials RC can't resolve. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
-| W3C Bitstring Status List suite | Not integrated | Bitstring Status List is implemented. The suite covers issue/verify only; revocation negatives must be RC's own tests |
+| W3C Bitstring Status List suite | Integrated, report only (`conformance.yml`), with the status list on. 19 of 27 pass, 0 fail, 8 pending (optional features RC doesn't use) | The suite never revokes or suspends a credential, so it checks the status list format, not revocation. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | OIDF OpenID4VCI conformance | Metadata test integrated, report only (`conformance.yml`). Flow tests not run | The flow tests need DPoP and client authentication (`private_key_jwt`, mTLS or attestation), which aren't ticketed yet. Authorization Code + PKCE works only through an external OIDC provider, which the test stack doesn't include. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
 | OIDF OpenID4VP conformance | Not integrated | RC verifies SD-JWT issuers only through a DID in `kid`; the suite's test wallet signs with an `x5c` certificate chain. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
 | SD-JWT reference vectors (RFC 9901) | Not integrated | No blocker; next step |
@@ -90,8 +90,8 @@ ISSUER_URL=https://sandbox-rc.sunbird.org scripts/conformance/run-oid4vci.sh   #
 
 ### W3C VC suites
 
-`scripts/conformance/run-w3c.sh` runs the W3C VC Data Model 2.0, `eddsa-rdfc-2022` and
-`ecdsa-rdfc-2019` test suites. It builds identity-service, credential-schema and
+`scripts/conformance/run-w3c.sh` runs the W3C VC Data Model 2.0, `eddsa-rdfc-2022`,
+`ecdsa-rdfc-2019` and Bitstring Status List test suites. It builds identity-service, credential-schema and
 credentials-service from the checkout and starts them with `scripts/conformance/docker-compose.yml`.
 It then creates one issuer DID per cryptosuite and a schema that accepts any credential subject, and
 runs the suites in a Node container next to `scripts/conformance/w3c-vc-api-adapter.mjs`.
@@ -104,10 +104,19 @@ It is test-only and is not part of any release image:
 |---|---|
 | `POST /issuers/{eddsa,ecdsa}/credentials/issue` | `POST /credentials/issue` with that issuer's DID and the test schema |
 | `POST /credentials/verify`, `POST /presentations/verify` | `POST /credentials/verify`. RC answers 200 with `verified: false`, but the suites count only an HTTP error as a rejection, so the adapter returns 400 |
+| `GET /credentials/status-list/<id>` (also over https) | `GET /credentials/status-list/<id>`, unchanged |
+
+Status lists are off by default, and with them on RC adds `credentialStatus` to every credential and
+refuses VC 1.1 JSON-LD credentials, which would change the other suites' results. So the Bitstring
+Status List suite runs last, after credentials-service is restarted with `STATUS_LIST_ENABLED=true`
+(set through `CONFORMANCE_STATUS_LIST_ENABLED` in `scripts/conformance/docker-compose.yml`, so
+`STATUS_LIST_*` variables in your shell don't change the results).
+The suite loads status list credentials over https only, so `STATUS_LIST_BASE_URL` points at the
+adapter's https port (self-signed certificate), which passes the request to RC.
 
 ```sh
 scripts/conformance/run-w3c.sh                     # build and test this checkout
-SUITES="eddsa ecdsa" scripts/conformance/run-w3c.sh   # run some of the suites
+SUITES="eddsa bitstring" scripts/conformance/run-w3c.sh   # run some of the suites
 ```
 
 - Exit code 0 means the suites ran, whatever their results. Non-zero means the stack or the suites

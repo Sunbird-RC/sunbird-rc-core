@@ -48,9 +48,10 @@ the package, installed and fixed versions, affected images, the reason, the owne
 ## W3C VC suites
 
 Results of `scripts/conformance/run-w3c.sh` on 2026-12-16, identical over two runs: VC Data Model 2.0
-29 of 59 pass, EdDSA (`eddsa-rdfc-2022`) 40 of 43, ECDSA (`ecdsa-rdfc-2019`) 48 of 52 (1 pending).
-RC issues credentials with both cryptosuites that pass the suites' issuer checks, and verifies its own
-credentials.
+29 of 59 pass, EdDSA (`eddsa-rdfc-2022`) 40 of 43, ECDSA (`ecdsa-rdfc-2019`) 48 of 52 (1 pending),
+Bitstring Status List 19 of 27 (0 fail, 8 pending). RC issues credentials with both cryptosuites that
+pass the suites' issuer checks, verifies its own credentials, and with the status list on publishes
+status list credentials that pass the Bitstring Status List data model checks.
 
 | Gap | Why | Resolution |
 |---|---|---|
@@ -60,6 +61,9 @@ credentials.
 | ECDSA verifier: the "Verify Proof" algorithm test (1) | The suite got no result from the verifier. Not investigated yet | Investigate after `did:key` is supported |
 | Presentations: every presentation is rejected (VC Data Model 2.0: 9 tests) | `verifyPresentation` accepts only `Ed25519Signature2020` and `JsonWebSignature2020` presentation proofs (credentials-service `credentials.service.ts:546-550`). The suites send `DataIntegrityProof` presentations, and some unsigned ones | Add `DataIntegrityProof` presentation verification. Not ticketed yet |
 | Issuing rejects valid VC 2.0 credentials (VC Data Model 2.0: 5 tests) | An `issuer` object with `name` or `description`, several `credentialSubject`s, and `relatedResource` make identity-service's JSON-LD signing fail (safe mode validation, protected term redefinition), and credentials-service returns 500. A `credentialSubject` without an `id` also returns 500 (`subjectId` is required when the credential is stored) | Not ticketed yet |
+| Bitstring Status List: the suite doesn't test revocation or suspension | It never changes a status and has no negative verifier tests (`// TODO add verifier tests`), so passing shows that the status entry and list are well formed, not that RC refuses a revoked or suspended credential | RC's own tests must cover revoke or suspend, then verify |
+| Bitstring Status List: the malformed status entry test passes for an unrelated reason | The suite sends the entry as `statusEntry`, which isn't a term in the VC 2.0 context, so JSON-LD signing fails (safe mode) and RC returns 500. RC doesn't check the entry itself | None needed for the suite. Undefined terms returning 500 instead of 400 is part of the issuing gaps above |
+| Bitstring Status List: 8 pending tests | They check optional features RC doesn't use (`statusSize`, `statusMessage`, `statusReference`, a list credential `id`), so the suite skips them | None needed |
 | Issuing accepts invalid credentials (VC Data Model 2.0: 16 tests) | credentials-service doesn't check the VC 2.0 data model before signing: a missing `VerifiableCredential` type or base `@context`, a `null` `id`, `validFrom` or `validUntil` that aren't date-time stamps, and `credentialStatus`, `credentialSchema`, `evidence`, `termsOfUse` or `refreshService` without a `type` are all issued | Not ticketed yet |
 
 ## Unsupported scenarios
