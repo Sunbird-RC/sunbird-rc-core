@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the W3C VC Data Model 2.0, EdDSA and ECDSA cryptosuite test suites against RC through a
-# test-only VC-API adapter (w3c-vc-api-adapter.mjs). See docs/conformance/README.md.
+# Runs the W3C VC Data Model 2.0, EdDSA and ECDSA cryptosuite and Bitstring Status List test suites
+# against RC through a test-only VC-API adapter (w3c-vc-api-adapter.mjs). See docs/conformance/README.md.
 #
 #   ./run-w3c.sh              build and test this checkout
 #
-# Optional: RESULTS_DIR, KEEP_STACK=true, SUITES (space-separated subset of: vcdm2 eddsa ecdsa).
+# Optional: RESULTS_DIR, KEEP_STACK=true, SUITES (space-separated subset of: vcdm2 eddsa ecdsa bitstring).
 # Needs docker compose v2, curl and python3, and ports 13332 and 13333 free.
 # On Apple Silicon set DOCKER_DEFAULT_PLATFORM=linux/amd64.
 #
@@ -20,13 +20,14 @@ COMPOSE_FILE="$HERE/docker-compose.yml"
 VCDM2_COMMIT="62836458636bd1b8309214626ec8fc85de43f8bd"
 EDDSA_COMMIT="1e86cc4ca16d77eb76cd15e3905a624bc16c0879"
 ECDSA_COMMIT="94dca21d8c1c7ad3dc31f21144d4d957567726b5"
+BITSTRING_COMMIT="960ab9a3ad275bb5e56dd3f300939f83cba759b7"
 IMPLEMENTATIONS_COMMIT="e39022e808515d3095180032bb3fcf2e1bd754e2"
 # The ECDSA suite's postinstall clones these test vectors from main; cloning them first pins them.
 ECDSA_VECTORS_COMMIT="ffa5f74f88f3ba50fcbd11f7bbd358ba5c804ae6"
 # The VC Data Model 2.0 suite needs Node 24 (node:24-bookworm, pinned by digest)
 NODE_IMAGE="node@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624"
 
-SUITES="${SUITES:-vcdm2 eddsa ecdsa}"
+SUITES="${SUITES:-vcdm2 eddsa ecdsa bitstring}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rc-w3c.XXXXXX")"
 RESULTS_DIR="${RESULTS_DIR:-$WORK_DIR/results}"
 KEEP_STACK="${KEEP_STACK:-false}"
@@ -62,7 +63,8 @@ if ! vault_cli secrets list -format=json | python3 -c 'import json,sys; sys.exit
   vault_cli secrets enable -path=kv kv-v2
 fi
 
-compose up -d --build --wait credential-schema credential
+CONFORMANCE_STATUS_LIST_ENABLED=false CONFORMANCE_STATUS_LIST_BASE_URL='' \
+  compose up -d --build --wait credential-schema credential
 
 # RC signs with the key type of the issuer DID: Multikey (Ed25519) gives eddsa-rdfc-2022 proofs,
 # JsonWebKey2020 (P-256) gives ecdsa-rdfc-2019 proofs.
@@ -132,11 +134,11 @@ config = {
         "implementation": "Sunbird RC (VC-API test adapter)",
         "issuers": [
             {"id": eddsa, "endpoint": f"{base}/issuers/eddsa/credentials/issue",
-             "tags": ["vc2.0", "eddsa-rdfc-2022"], "supports": {"vc": ["1.1", "2.0"]}},
+             "tags": ["vc2.0", "eddsa-rdfc-2022", "BitstringStatusList"], "supports": {"vc": ["1.1", "2.0"]}},
             {"id": ecdsa, "endpoint": f"{base}/issuers/ecdsa/credentials/issue",
              "tags": ["ecdsa-rdfc-2019"], "supportedEcdsaKeyTypes": ["P-256"], "supports": {"vc": ["1.1", "2.0"]}},
         ],
-        "verifiers": [{**verify, "tags": ["vc2.0", "eddsa-rdfc-2022", "ecdsa-rdfc-2019"],
+        "verifiers": [{**verify, "tags": ["vc2.0", "eddsa-rdfc-2022", "ecdsa-rdfc-2019", "BitstringStatusList"],
                        "supportedEcdsaKeyTypes": ["P-256"], "supports": {"vc": ["1.1", "2.0"]}}],
         "vpVerifiers": [{"id": f"{base}/presentations/verify", "endpoint": f"{base}/presentations/verify",
                          "tags": ["vc2.0"]}],
@@ -150,26 +152,32 @@ RESULTS_DIR="$(cd "$RESULTS_DIR" && pwd)"
 network="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' \
   "$(compose ps -q credential)")"
 
-log "Running the suites ($SUITES) in $NODE_IMAGE"
-docker run --rm -i --network "$network" \
-  -v "$HERE/w3c-vc-api-adapter.mjs:/adapter/adapter.mjs:ro" \
-  -v "$WORK_DIR/localConfig.cjs:/adapter/localConfig.cjs:ro" \
-  -v "$RESULTS_DIR:/results" \
-  -e CREDENTIAL_URL=http://credential:3000 \
-  -e SCHEMA_ID="$schema_id" -e SCHEMA_VERSION="$schema_version" \
-  -e ISSUERS="{\"eddsa\":\"$eddsa_did\",\"ecdsa\":\"$ecdsa_did\"}" \
-  -e SUITES="$SUITES" \
-  -e VCDM2_COMMIT="$VCDM2_COMMIT" -e EDDSA_COMMIT="$EDDSA_COMMIT" -e ECDSA_COMMIT="$ECDSA_COMMIT" \
-  -e IMPLEMENTATIONS_COMMIT="$IMPLEMENTATIONS_COMMIT" -e ECDSA_VECTORS_COMMIT="$ECDSA_VECTORS_COMMIT" \
-  "$NODE_IMAGE" bash -s <<'EOF'
+# Runs the given suites in one container next to the adapter.
+run_suites() {
+  log "Running the suites ($1) in $NODE_IMAGE"
+  docker run --rm -i --network "$network" \
+    -v "$HERE/w3c-vc-api-adapter.mjs:/adapter/adapter.mjs:ro" \
+    -v "$WORK_DIR/localConfig.cjs:/adapter/localConfig.cjs:ro" \
+    -v "$RESULTS_DIR:/results" \
+    -e CREDENTIAL_URL=http://credential:3000 \
+    -e SCHEMA_ID="$schema_id" -e SCHEMA_VERSION="$schema_version" \
+    -e ISSUERS="{\"eddsa\":\"$eddsa_did\",\"ecdsa\":\"$ecdsa_did\"}" \
+    -e SUITES="$1" \
+    -e VCDM2_COMMIT="$VCDM2_COMMIT" -e EDDSA_COMMIT="$EDDSA_COMMIT" -e ECDSA_COMMIT="$ECDSA_COMMIT" \
+    -e BITSTRING_COMMIT="$BITSTRING_COMMIT" \
+    -e IMPLEMENTATIONS_COMMIT="$IMPLEMENTATIONS_COMMIT" -e ECDSA_VECTORS_COMMIT="$ECDSA_VECTORS_COMMIT" \
+    "$NODE_IMAGE" bash -s <<'EOF'
 set -euo pipefail
-node /adapter/adapter.mjs > /results/adapter.log 2>&1 &
+# The Bitstring Status List suite loads status lists over https only (self-signed is accepted).
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=localhost \
+  -keyout /tmp/tls-key.pem -out /tmp/tls-cert.pem 2>/dev/null
+TLS_KEY_FILE=/tmp/tls-key.pem TLS_CERT_FILE=/tmp/tls-cert.pem node /adapter/adapter.mjs >> /results/adapter.log 2>&1 &
 for _ in $(seq 1 30); do curl -fsS -o /dev/null http://localhost:4000/health && break; sleep 1; done
 curl -fsS -o /dev/null http://localhost:4000/health
 
-declare -A repo=([vcdm2]=vc-data-model-2.0-test-suite [eddsa]=vc-di-eddsa-test-suite [ecdsa]=vc-di-ecdsa-test-suite)
-declare -A commit=([vcdm2]=$VCDM2_COMMIT [eddsa]=$EDDSA_COMMIT [ecdsa]=$ECDSA_COMMIT)
-echo "suite,passed,failed,pending" > /results/summary.csv
+declare -A repo=([vcdm2]=vc-data-model-2.0-test-suite [eddsa]=vc-di-eddsa-test-suite [ecdsa]=vc-di-ecdsa-test-suite
+                 [bitstring]=vc-bitstring-status-list-test-suite)
+declare -A commit=([vcdm2]=$VCDM2_COMMIT [eddsa]=$EDDSA_COMMIT [ecdsa]=$ECDSA_COMMIT [bitstring]=$BITSTRING_COMMIT)
 for s in $SUITES; do
   echo "==> $s (${repo[$s]} @ ${commit[$s]:0:12})"
   dir=/work/$s
@@ -200,6 +208,22 @@ for s in $SUITES; do
   ' "/results/$s.json" "$s" >> /results/summary.csv || echo "$s,?,?,?" >> /results/summary.csv
 done
 EOF
+}
+
+echo "suite,passed,failed,pending" > "$RESULTS_DIR/summary.csv"
+data_model_suites="$(for s in $SUITES; do [[ "$s" == bitstring ]] || echo -n "$s "; done)"
+[[ -n "${data_model_suites// }" ]] && run_suites "${data_model_suites% }"
+
+if [[ " $SUITES " == *" bitstring "* ]]; then
+  # Status lists are off by default, and with them on RC adds credentialStatus to every credential
+  # and refuses VC 1.1, which would change the other suites' results. So only this suite runs with
+  # them on. The list address points at the adapter's https port, which passes requests to RC.
+  log "Restarting credentials-service with the status list on"
+  CONFORMANCE_STATUS_LIST_ENABLED=true \
+    CONFORMANCE_STATUS_LIST_BASE_URL=https://localhost:4443/credentials/status-list \
+    compose up -d --wait --no-deps credential
+  run_suites bitstring
+fi
 
 log "Results in $RESULTS_DIR"
 column -s, -t < "$RESULTS_DIR/summary.csv" 2>/dev/null || cat "$RESULTS_DIR/summary.csv"
