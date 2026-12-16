@@ -52,8 +52,8 @@ make build scan-images      # build every image, then scan it (needs trivy)
 
 | Suite | Status | Blocked by |
 |---|---|---|
-| W3C VC Data Model 2.0 test suite | Not integrated | SBCOSS-1209 (VCDM 2.0), plus a VC-API adapter so the suite can call RC |
-| W3C Data Integrity EdDSA / ECDSA cryptosuite suites | Not integrated | SBCOSS-1209 |
+| W3C VC Data Model 2.0 test suite | Integrated, report only (`conformance.yml`). 29 of 59 pass | `did:key` resolution and VC 2.0 data model gaps. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
+| W3C Data Integrity EdDSA / ECDSA cryptosuite suites | Integrated, report only (`conformance.yml`). EdDSA 40 of 43, ECDSA 48 of 52 pass (1 pending) | `did:key` resolution. Most verifier passes are rejections of credentials RC can't resolve. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | W3C Bitstring Status List suite | Not integrated | Bitstring Status List is implemented. The suite covers issue/verify only; revocation negatives must be RC's own tests |
 | OIDF OpenID4VCI conformance | Metadata test integrated, report only (`conformance.yml`). Flow tests not run | The flow tests need DPoP and client authentication (`private_key_jwt`, mTLS or attestation), which aren't ticketed yet. Authorization Code + PKCE works only through an external OIDC provider, which the test stack doesn't include. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
 | OIDF OpenID4VP conformance | Not integrated | RC verifies SD-JWT issuers only through a DID in `kid`; the suite's test wallet signs with an `x5c` certificate chain. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
@@ -87,6 +87,41 @@ ISSUER_URL=https://sandbox-rc.sunbird.org scripts/conformance/run-oid4vci.sh   #
   see [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance).
 - This is not OpenID certification. Certification needs the HAIP test plans to pass in full on
   the OIDF-hosted suite. Describe results as "tested against the OIDF conformance suite".
+
+### W3C VC suites
+
+`scripts/conformance/run-w3c.sh` runs the W3C VC Data Model 2.0, `eddsa-rdfc-2022` and
+`ecdsa-rdfc-2019` test suites. It builds identity-service, credential-schema and
+credentials-service from the checkout and starts them with `scripts/conformance/docker-compose.yml`.
+It then creates one issuer DID per cryptosuite and a schema that accepts any credential subject, and
+runs the suites in a Node container next to `scripts/conformance/w3c-vc-api-adapter.mjs`.
+
+The suites call issuers and verifiers through the W3C VC-API. RC's `POST /credentials/issue` and
+`POST /credentials/verify` take different request and response shapes, so the adapter converts them.
+It is test-only and is not part of any release image:
+
+| VC-API endpoint (adapter) | RC endpoint |
+|---|---|
+| `POST /issuers/{eddsa,ecdsa}/credentials/issue` | `POST /credentials/issue` with that issuer's DID and the test schema |
+| `POST /credentials/verify`, `POST /presentations/verify` | `POST /credentials/verify`. RC answers 200 with `verified: false`, but the suites count only an HTTP error as a rejection, so the adapter returns 400 |
+
+```sh
+scripts/conformance/run-w3c.sh                     # build and test this checkout
+SUITES="eddsa ecdsa" scripts/conformance/run-w3c.sh   # run some of the suites
+```
+
+- Exit code 0 means the suites ran, whatever their results. Non-zero means the stack or the suites
+  couldn't be set up.
+- Results go to `RESULTS_DIR`: `summary.csv` (passed, failed and pending per suite), each suite's
+  mocha JSON and HTML report, and the adapter log. In CI the job summary shows the counts and the
+  files are uploaded as the `w3c-suite-results` artifact. `KEEP_STACK=true` leaves the containers
+  running.
+- The suites, the implementations list they read, the ECDSA test vectors and the Node image are
+  pinned, so two runs of the same checkout give the same results. Bump the commits in
+  `run-w3c.sh` together and re-check the results.
+- Needs ports 13332 and 13333 free. On Apple Silicon, set `DOCKER_DEFAULT_PLATFORM=linux/amd64`.
+- The job is report-only: it doesn't fail the pull request. Known gaps are in
+  [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites).
 
 ## Regression tests for fixed defects
 
