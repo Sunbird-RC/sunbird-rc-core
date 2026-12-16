@@ -15,6 +15,7 @@ Known gaps and accepted exceptions are in [EXCEPTIONS.md](EXCEPTIONS.md).
 | Dependency vulnerability scan (Trivy, `services/`) | `ci.yml` `dependency-scan` | same | No (report only, including CVEs accepted in `.trivyignore`; results in the Security tab and as an artifact; warns 30 days before a `.trivyignore` entry expires) |
 | CodeQL (Java, JavaScript) | `.github/workflows/codeql-analysis.yml` | PR/push, weekly | No |
 | OIDF OID4VCI 1.0 issuer metadata test (the V2 services built from the commit) | `.github/workflows/conformance.yml` (`scripts/conformance/run-oid4vci.sh`) | PRs to `main`, `v*`, `release-*` touching any of the four V2 services or `scripts/conformance/` | No (report only, see [OIDF conformance](#oidf-conformance)) |
+| W3C VC Data Model 2.0, EdDSA, ECDSA and Bitstring Status List suites (the services built from the commit) | `conformance.yml` `w3c-vc-suites` (`scripts/conformance/run-w3c.sh`) | same | No (report only, see [W3C VC suites](#w3c-vc-suites)) |
 | Image vulnerability scan of every published image (Trivy, fixable CRITICAL) | `manual.yml` → `make scan-images` | release | Release |
 
 `manual.yml` (Build and Publish) runs `maven.yml` and `ci.yml` first. It builds images only if
@@ -119,16 +120,29 @@ scripts/conformance/run-w3c.sh                     # build and test this checkou
 SUITES="eddsa bitstring" scripts/conformance/run-w3c.sh   # run some of the suites
 ```
 
+- Before the suites, a smoke test issues a credential through the adapter and verifies it. If that
+  fails, the run stops: the suites count any HTTP error as a rejection, so their results would
+  mean nothing.
 - Exit code 0 means the suites ran, whatever their results. Non-zero means the stack or the suites
-  couldn't be set up.
+  couldn't be set up, the smoke test failed, or a suite produced no test results (it shows as `?`
+  in `summary.csv`).
 - Results go to `RESULTS_DIR`: `summary.csv` (passed, failed and pending per suite), each suite's
-  mocha JSON and HTML report, and the adapter log. In CI the job summary shows the counts and the
-  files are uploaded as the `w3c-suite-results` artifact. `KEEP_STACK=true` leaves the containers
-  running.
+  mocha JSON and HTML report, the adapter log, and `adapter-status.csv` (the adapter's responses by
+  status). RC server errors (5xx) also count as rejections, so check `adapter-status.csv` before
+  reading a negative test's pass as RC rejecting the input. In CI the job summary shows both tables
+  and the files are uploaded as the `w3c-suite-results` artifact. `KEEP_STACK=true` leaves the
+  containers running.
+- Each suite runs twice: once with mocha's JSON reporter for the counts, once with the suite's own
+  reporter for the HTML report. The suites have no reporter that gives both. The two runs gave the
+  same per-test results every time so far, but they are separate runs.
 - The suites, the implementations list they read, the ECDSA test vectors and the Node image are
   pinned, so two runs of the same checkout give the same results. Bump the commits in
   `run-w3c.sh` together and re-check the results.
+- `node --test scripts/conformance/w3c-vc-api-adapter.test.mjs` tests the adapter against a stub of
+  credentials-service. CI runs it before the suites.
 - Needs ports 13332 and 13333 free. On Apple Silicon, set `DOCKER_DEFAULT_PLATFORM=linux/amd64`.
+- `run-w3c.sh` and `run-oid4vci.sh` use the same Compose project (`rc-conformance`) and ports, and
+  each removes the stack when it ends. Don't run them at the same time.
 - The job is report-only: it doesn't fail the pull request. Known gaps are in
   [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites).
 

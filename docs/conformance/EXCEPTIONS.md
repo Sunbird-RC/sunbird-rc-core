@@ -47,7 +47,8 @@ the package, installed and fixed versions, affected images, the reason, the owne
 
 ## W3C VC suites
 
-Results of `scripts/conformance/run-w3c.sh` on 2026-12-16, identical over two runs: VC Data Model 2.0
+Results of `scripts/conformance/run-w3c.sh` on 2026-12-16, with identical per-test results in every
+run so far (local runs on Apple Silicon under amd64 emulation, and CI): VC Data Model 2.0
 29 of 59 pass, EdDSA (`eddsa-rdfc-2022`) 40 of 43, ECDSA (`ecdsa-rdfc-2019`) 48 of 52 (1 pending),
 Bitstring Status List 19 of 27 (0 fail, 8 pending). RC issues credentials with both cryptosuites that
 pass the suites' issuer checks, verifies its own credentials, and with the status list on publishes
