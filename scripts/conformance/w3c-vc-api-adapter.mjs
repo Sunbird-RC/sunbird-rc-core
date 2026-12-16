@@ -83,7 +83,14 @@ async function verify(document, options) {
   });
   if (status >= 300) return [status, { errors: errorsOf(data) }];
   const result = { checks: data.checks ?? [], warnings: data.warnings ?? [] };
-  if (data.verified === true) return [200, { ...result, errors: [] }];
+  // RC's credential verify sets verified; its presentation verify returns only checks
+  // (credentials.service.ts verifyPresentation), so there every check must be OK and no error given.
+  const checksOk = Array.isArray(data.checks) && data.checks.length > 0
+    && data.checks.every((c) => Object.values(c ?? {}).length > 0 && Object.values(c).every((v) => v === 'OK'));
+  const noErrors = !(Array.isArray(data.errors) && data.errors.length);
+  if (data.verified === true || (data.verified === undefined && noErrors && checksOk)) {
+    return [200, { ...result, errors: [] }];
+  }
   const errors = Array.isArray(data.errors) && data.errors.length
     ? data.errors
     : [{ message: `not verified: ${JSON.stringify(data.checks ?? [])}` }];
