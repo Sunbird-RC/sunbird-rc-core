@@ -9,7 +9,8 @@
 # On Apple Silicon set DOCKER_DEFAULT_PLATFORM=linux/amd64.
 #
 # Exits 0 when the suites ran, whatever their results: the summary and the HTML reports are the
-# output. Exits non-zero only when the stack or the suites could not be set up.
+# output. Exits non-zero only when the stack or the suites could not be set up, including a suite
+# that produced no test results.
 
 set -euo pipefail
 
@@ -175,9 +176,28 @@ TLS_KEY_FILE=/tmp/tls-key.pem TLS_CERT_FILE=/tmp/tls-cert.pem node /adapter/adap
 for _ in $(seq 1 30); do curl -fsS -o /dev/null http://localhost:4000/health && break; sleep 1; done
 curl -fsS -o /dev/null http://localhost:4000/health
 
+# Smoke test: if RC can't issue a credential and verify it, the suites' results mean nothing
+# (a negative test passes on any error), so stop here.
+node -e '
+  const issuer = JSON.parse(process.env.ISSUERS).eddsa;
+  const post = (path, body) => fetch(`http://localhost:4000${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  (async () => {
+    const issued = await post("/issuers/eddsa/credentials/issue", { credential: {
+      "@context": ["https://www.w3.org/ns/credentials/v2"], type: ["VerifiableCredential"],
+      issuer, credentialSubject: { id: "did:example:smoke-test" } } });
+    if (issued.status !== 201) throw new Error(`issue returned ${issued.status}: ${await issued.text()}`);
+    const { verifiableCredential } = await issued.json();
+    const verified = await post("/credentials/verify", { verifiableCredential });
+    if (verified.status !== 200) throw new Error(`verify returned ${verified.status}: ${await verified.text()}`);
+  })().catch((e) => { console.error(`Smoke test failed: ${e.message}`); process.exit(1); });
+'
+echo "==> Smoke test passed: RC issued a credential and verified it"
+
 declare -A repo=([vcdm2]=vc-data-model-2.0-test-suite [eddsa]=vc-di-eddsa-test-suite [ecdsa]=vc-di-ecdsa-test-suite
                  [bitstring]=vc-bitstring-status-list-test-suite)
 declare -A commit=([vcdm2]=$VCDM2_COMMIT [eddsa]=$EDDSA_COMMIT [ecdsa]=$ECDSA_COMMIT [bitstring]=$BITSTRING_COMMIT)
+not_run=()
 for s in $SUITES; do
   echo "==> $s (${repo[$s]} @ ${commit[$s]:0:12})"
   dir=/work/$s
@@ -202,11 +222,19 @@ for s in $SUITES; do
     > "/results/$s.mocha.log" 2>&1 || true
   npm run test --ignore-scripts > "/results/$s.log" 2>&1 || true
   [ -d reports ] && cp -r reports "/results/$s-report"
-  node -e '
+  # Test failures are the report. A suite without a usable report (mocha failed before running any
+  # test) did not run, so the whole run fails after the remaining suites.
+  if ! node -e '
     const r = require(process.argv[1]).stats;
+    if (!r || !(r.tests > 0)) process.exit(1);
     console.log(`${process.argv[2]},${r.passes},${r.failures},${r.pending}`);
-  ' "/results/$s.json" "$s" >> /results/summary.csv || echo "$s,?,?,?" >> /results/summary.csv
+  ' "/results/$s.json" "$s" >> /results/summary.csv; then
+    echo "$s,?,?,?" >> /results/summary.csv
+    echo "$s did not run; see /results/$s.mocha.log" >&2
+    not_run+=("$s")
+  fi
 done
+[ "${#not_run[@]}" -eq 0 ] || { echo "Suites that did not run: ${not_run[*]}" >&2; exit 1; }
 EOF
 }
 
@@ -225,5 +253,23 @@ if [[ " $SUITES " == *" bitstring "* ]]; then
   run_suites bitstring
 fi
 
+# Adapter responses by status. The suites count any HTTP error as a rejection, so RC server errors
+# (5xx) and an unreachable RC (502) can make a negative test pass; this shows how many there were.
+python3 - "$RESULTS_DIR/adapter.log" > "$RESULTS_DIR/adapter-status.csv" <<'EOF'
+import collections, re, sys
+counts = collections.Counter()
+for line in open(sys.argv[1]):
+    m = re.match(r"(GET|POST) (\S+) -> (\d+)$", line.strip())
+    if m:
+        method, path, status = m.groups()
+        path = re.sub(r"^/issuers/[^/]+/", "/issuers/{name}/", re.sub(r"/status-list/.+", "/status-list/{id}", path))
+        counts[(f"{method} {path}", status)] += 1
+print("request,status,count")
+for (request, status), n in sorted(counts.items()):
+    print(f"{request},{status},{n}")
+EOF
+
 log "Results in $RESULTS_DIR"
 column -s, -t < "$RESULTS_DIR/summary.csv" 2>/dev/null || cat "$RESULTS_DIR/summary.csv"
+echo
+column -s, -t < "$RESULTS_DIR/adapter-status.csv" 2>/dev/null || cat "$RESULTS_DIR/adapter-status.csv"
