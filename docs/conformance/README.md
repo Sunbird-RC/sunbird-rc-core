@@ -58,7 +58,7 @@ make build scan-images      # build every image, then scan it (needs trivy)
 | W3C Bitstring Status List suite | Integrated, report only (`conformance.yml`), with the status list on. 19 of 27 pass, 0 fail, 8 pending (optional features RC doesn't use) | The suite never revokes or suspends a credential, so it checks the status list format, not revocation. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | OIDF OpenID4VCI conformance | Metadata test integrated, report only (`conformance.yml`). Flow tests not run | The flow tests need DPoP and client authentication (`private_key_jwt`, mTLS or attestation), which aren't ticketed yet. Authorization Code + PKCE works only through an external OIDC provider, which the test stack doesn't include. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
 | OIDF OpenID4VP conformance | Not integrated | RC verifies SD-JWT issuers only through a DID in `kid`; the suite's test wallet signs with an `x5c` certificate chain. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |
-| SD-JWT reference vectors (RFC 9901) | Not integrated | No blocker; next step |
+| SD-JWT reference vectors (RFC 9901) | Integrated in `node-unit`: `services/identity-service/src/vc/sd-jwt-test-vectors.spec.ts` checks identity-service `verifySdJwt` against the 8 SD-JWTs printed in RFC 9901 (Sections 5.1, 5.2, Appendices A.1–A.4) plus one derived presentation. All pass | – |
 
 When a suite is integrated it is added to the table above with the job that runs it.
 Until the feature it tests lands, it runs as report-only.
