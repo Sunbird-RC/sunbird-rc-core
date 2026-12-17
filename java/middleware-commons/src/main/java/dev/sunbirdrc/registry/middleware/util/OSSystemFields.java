@@ -105,7 +105,7 @@ public enum OSSystemFields {
             return node.get(property) != null && !node.get(property).asText().isEmpty();
         }
     },
-    _osState, _osClaimId, _osAttestedData, _osSignedData, _osCredentialId;
+    _osState, _osClaimId, _osAttestedData, _osSignedData, _osCredentialId, _osCredentialOffer;
 
     public void createdBy(JsonNode node, String userId){};
 
