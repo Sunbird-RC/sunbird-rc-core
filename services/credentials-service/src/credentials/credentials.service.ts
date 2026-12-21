@@ -438,6 +438,7 @@ export class CredentialsService implements OnModuleInit {
       let identityError: string | undefined;
       let tokenClaims: any;
       let mdocDocType: string | undefined;
+      let mdocIssuer: string | undefined;
       if (isSdJwt) {
         const res = await this.identityUtilsService.verifySdJwt(compact, undefined, {
           nonce: options?.challenge,
@@ -453,6 +454,7 @@ export class CredentialsService implements OnModuleInit {
         claims = res.claims;
         identityError = res.error;
         mdocDocType = res.docType;
+        mdocIssuer = res.issuer;
       } else {
         const res = await this.identityUtilsService.verifyJwt(compact);
         verified = res.verified;
@@ -506,6 +508,7 @@ export class CredentialsService implements OnModuleInit {
         }),
         validity: { notBefore: validity.notBefore, notAfter: validity.notAfter },
         ...(mdocDocType ? { docType: mdocDocType } : {}),
+        ...(verified && (isMdoc ? mdocIssuer : issuer) ? { issuer: isMdoc ? mdocIssuer : issuer } : {}),
         // identity-service's reason (e.g. unknown kid, bad signature) passes
         // through verbatim, with a stable code when it can be classified.
         ...(!verified

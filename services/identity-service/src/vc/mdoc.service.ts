@@ -3,6 +3,7 @@ import { importOnce } from '../utils/esm-import';
 import { PrismaService } from '../utils/prisma.service';
 import { SigningService } from '../keys/signing.service';
 import { KeyRegistryService } from '../keys/key-registry.service';
+import { DidService } from '../did/did.service';
 import { SignContext } from '../keys/sign-context';
 import { Identity } from '@prisma/client';
 import * as nodeCrypto from 'crypto';
@@ -25,6 +26,7 @@ export class MdocService {
     private readonly prisma: PrismaService,
     private readonly signing: SigningService,
     private readonly registry: KeyRegistryService,
+    private readonly didService: DidService,
   ) {}
 
   // Finds the signer DID's active P-256 (JsonWebKey2020) key. Only its public
@@ -53,9 +55,9 @@ export class MdocService {
   // Generates a fresh self-signed X.509 cert wrapping the issuer's own
   // public key. This deployment has no real IACA root chain (same trust
   // model as every other format here: we trust our own DIDs' key material
-  // directly, not a PKI) — verification correspondingly always passes
-  // `disableCertificateChainValidation: true`, so the cert only needs to
-  // correctly wrap the actual signing key, not chain to anything.
+  // directly, not a PKI) — verification correspondingly skips chain
+  // validation and instead requires the cert's key to be a key of the DID
+  // named in its subject (see bindIssuerCertificate).
   // The certificate signature is made by the KeyProvider: @peculiar/x509 is
   // given a crypto object whose subtle.sign is routed to SigningService.
   private async buildSelfSignedCert(
@@ -164,6 +166,28 @@ export class MdocService {
     }
   }
 
+  // An mdoc's issuer certificate is self-signed and carries the issuer DID as
+  // its subject CN (buildSelfSignedCert). The CN is only a lookup hint, since
+  // anyone can write any CN; what makes the certificate trustworthy is that
+  // its public key is one of the keys published on that DID's document.
+  // Returns the DID on success.
+  async bindIssuerCertificate(cert: x509.X509Certificate | undefined): Promise<{ verified: boolean; issuer?: string; error?: string }> {
+    const issuer = cert?.subjectName.getField('CN')[0];
+    if (!issuer) return { verified: false, error: 'mdoc issuer certificate names no issuer DID' };
+    try {
+      const didDoc = await this.didService.resolveDID(issuer);
+      const certKey = await webcrypto.subtle.exportKey('jwk', await cert.publicKey.export(webcrypto));
+      const bound = (didDoc.verificationMethod || []).some(
+        (vm: any) => vm?.publicKeyJwk?.kty === 'EC' && vm.publicKeyJwk.crv === 'P-256'
+          && vm.publicKeyJwk.x === certKey.x && vm.publicKeyJwk.y === certKey.y,
+      );
+      if (!bound) return { verified: false, error: `mdoc issuer certificate key is not a key of DID '${issuer}'` };
+      return { verified: true, issuer };
+    } catch (err) {
+      return { verified: false, error: `mdoc issuer DID '${issuer}' could not be verified: ${err}` };
+    }
+  }
+
   // Verifies a standalone mso_mdoc credential (issuer signature + per-item
   // digests) — no device/presentation context. Deliberately reuses
   // @auth0/mdl's own Verifier internals (verifyIssuerSignature/verifyData)
@@ -172,7 +196,7 @@ export class MdocService {
   // they're runtime-accessible — the same library that built these digests
   // at signing time is the most reliable thing to check them, versus a
   // hand-rolled reimplementation of ISO 18013-5 Annex B digest matching.
-  async verifyMdoc(encodedMdoc: string): Promise<{ verified: boolean; claims?: Record<string, any>; docType?: string; error?: string }> {
+  async verifyMdoc(encodedMdoc: string): Promise<{ verified: boolean; claims?: Record<string, any>; docType?: string; issuer?: string; error?: string }> {
     try {
       const bytes = Buffer.from(encodedMdoc, 'base64url');
       const mdoc = parse(bytes);
@@ -190,11 +214,15 @@ export class MdocService {
       if (failures.length) {
         return { verified: false, error: failures.map((f) => f.check).join('; ') };
       }
+      // The signature above only proves the mdoc matches the certificate it
+      // carries; the certificate must also belong to the DID it names.
+      const binding = await this.bindIssuerCertificate(doc.issuerSigned.issuerAuth.certificate);
+      if (!binding.verified) return { verified: false, error: binding.error };
       const claims: Record<string, any> = {};
       for (const ns of doc.issuerSignedNameSpaces) {
         claims[ns] = doc.getIssuerNameSpace(ns);
       }
-      return { verified: true, claims, docType: doc.docType };
+      return { verified: true, claims, docType: doc.docType, issuer: binding.issuer };
     } catch (err) {
       this.logger.error('Error verifying mdoc:', err);
       return { verified: false, error: `${err}` };

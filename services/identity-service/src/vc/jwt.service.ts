@@ -178,7 +178,17 @@ export class JwtSignerService {
       // nothing and only widens the algorithm-confusion attack surface.
       const key = await jose.importJWK(vm.publicKeyJwk, ES256);
       const { payload } = await jose.compactVerify(token, key);
-      return { verified: true, payload: JSON.parse(new TextDecoder().decode(payload)) };
+      const claims = JSON.parse(new TextDecoder().decode(payload));
+      if (!signerDID) {
+        const vcIssuer = claims.vc?.issuer;
+        const issuers = [claims.iss, vcIssuer?.id ?? vcIssuer].filter((v) => v !== undefined);
+        if (!claims.iss) return { verified: false, error: 'Token has no iss claim' };
+        const mismatch = issuers.find((v) => v !== did);
+        if (mismatch !== undefined) {
+          return { verified: false, error: `Token issuer '${mismatch}' does not match signing DID '${did}'` };
+        }
+      }
+      return { verified: true, payload: claims };
     } catch (err) {
       return { verified: false, error: `${err}` };
     }

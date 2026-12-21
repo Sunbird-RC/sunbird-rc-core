@@ -473,6 +473,18 @@ export class Oid4vpService {
       if (!mdocResult.verified) throw new VpError(mdocResult.code ?? 'SIGNATURE_INVALID', `mdoc presentation invalid: ${mdocResult.error}`);
       if (!mdocResult.documents.length) throw new VpError('MALFORMED_CREDENTIAL', 'no documents in mdoc presentation');
 
+      // Verifier.verify() trusts whatever certificate the mdoc carries, so a
+      // self-issued mdoc passes it. Require each issuer certificate to belong
+      // to the DID it names.
+      const issuers: Array<string | null> = [];
+      for (const doc of mdocResult.documents) {
+        const binding = doc.issuerCertificate
+          ? await this.identity.verifyMdocIssuer(doc.issuerCertificate)
+          : { verified: false, issuer: undefined, error: 'mdoc has no issuer certificate' };
+        if (!binding.verified) throw new VpError('SIGNATURE_INVALID', `mdoc issuer not trusted: ${binding.error}`);
+        issuers.push(binding.issuer ?? null);
+      }
+
       // @auth0/mdl's Verifier.verify() already covers, in one call: the
       // issuer's COSE signature + per-item digests (credentialSignatures),
       // and the device's COSE signature against deviceKeyInfo.deviceKey
@@ -485,11 +497,11 @@ export class Oid4vpService {
       checks.nonce = 'OK';
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
-      for (const doc of mdocResult.documents) {
+      for (const [i, doc] of mdocResult.documents.entries()) {
         reports.push({
           queryId,
           format: 'mso_mdoc',
-          issuer: null,
+          issuer: issuers[i],
           type: doc.docType ?? null,
           validFrom: doc.validFrom ?? null,
           validUntil: doc.validUntil ?? null,
@@ -708,6 +720,16 @@ export class Oid4vpService {
     if (proof.domain && proof.domain !== txn.clientId) throw new VpError('NONCE_MISMATCH', 'audience mismatch');
     checks.nonce = 'OK';
     checks.audience = 'OK';
+
+    // `holder` is self-asserted, while credentials-service checks the proof
+    // against the key named in `proof.verificationMethod`. The key's DID must
+    // be the holder, or anyone could sign a copied credential's VP with their
+    // own key and claim the subject's DID as holder.
+    const proofVmId: string | undefined =
+      typeof proof.verificationMethod === 'string' ? proof.verificationMethod : proof.verificationMethod?.id;
+    if (!holderDid || proofVmId?.split('#')[0] !== holderDid) {
+      throw new VpError('HOLDER_BINDING_FAILED', 'holder does not match the presentation proof verificationMethod');
+    }
 
     // Verifies the VP's OWN proof (holder-binding, `authentication` purpose)
     // — not any embedded VC's assertion proof.
