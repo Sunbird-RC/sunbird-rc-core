@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: 'Dry run: run tests, build and scan all images, but do not push'
+        description: 'Dry run: run tests, build all images and scan the selected ones, but do not push'
         required: false
         type: boolean
         default: false
@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: false
+      images:
+        description: 'Images to scan and push, by name (e.g. "sunbird-rc-core sunbird-rc-oid4vc-service"). Empty = all images in the Makefile'
+        required: false
+        type: string
+        default: ''
 
 env:
   DOCKER_REGISTRY: ghcr.io
@@ -71,13 +76,32 @@ jobs:
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
           sudo rm -rf /usr/local/.ghcup
+      - name: Select images
+        # Only names from the Makefile's IMAGES list are accepted. Runs before the build
+        # so a typo fails in seconds, not after the tests and build.
+        env:
+          SELECTED: ${{ inputs.images }}
+        run: |
+          set -f
+          # shellcheck disable=SC2016 # $(IMAGES) is make syntax, expanded by make
+          all=$(make -s --no-print-directory --eval 'print-images: ; @echo $(IMAGES)' print-images)
+          picked=""
+          for name in ${SELECTED//,/ }; do
+            case " $all " in
+              *" ghcr.io/sunbird-rc/$name "*) picked="$picked ghcr.io/sunbird-rc/$name" ;;
+              *) echo "::error::'$name' is not in the Makefile's IMAGES list: $all"; exit 1 ;;
+            esac
+          done
+          picked=${picked# }
+          echo "RELEASE_IMAGES=${picked:-$all}" >> "$GITHUB_ENV"
+          echo "Images: ${picked:-$all}"
       - name: Build all images
         # make build expects target/ to exist; it is gitignored
         run: |
           mkdir -p target
           make build
       - name: Scan images (blocks release on fixable CRITICAL)
-        run: make scan-images TRIVY="$TRIVY"
+        run: make scan-images TRIVY="$TRIVY" IMAGES="$RELEASE_IMAGES"
       - name: Log in to GHCR Docker Registry
         if: ${{ !inputs.dry_run }}
         uses: docker/login-action@f054a8b539a109f9f41c372932f1ae047eff08c9
@@ -87,4 +111,4 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push images
         if: ${{ !inputs.dry_run }}
-        run: make push-images RELEASE_VERSION="$RELEASE_VERSION" PUSH_LATEST="$PUSH_LATEST"
+        run: make push-images RELEASE_VERSION="$RELEASE_VERSION" PUSH_LATEST="$PUSH_LATEST" IMAGES="$RELEASE_IMAGES"
