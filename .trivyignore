@@ -75,9 +75,6 @@ CVE-2026-75595 exp:2027-01-31
 
 # --- Base image ---
 
-# tar 6.2.0 -> 7.5.19, npm's bundled copy in node:20.11.0-alpine3.18
-# (identity-service, credential-schema, credentials-service, oid4vc-service): move to a newer Node base image
-CVE-2026-59873 exp:2027-01-31
 # musl 1.1.20-r3 -> 1.1.20-r5, Alpine 3.9 in frolvlad/alpine-java:jdk8-slim
 # (id-gen-service, encryption-service): move to a maintained JDK base image
 CVE-2019-14697 exp:2027-01-31

@@ -17,4 +17,6 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/package*.json ./
 COPY --from=build /app/node_modules ./node_modules
 EXPOSE 3400
-CMD [ "npm", "run", "start:prod" ]
+# npm is not needed at runtime and its bundled deps (cross-spawn, tar) carry CVEs
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+CMD [ "node", "dist/main" ]

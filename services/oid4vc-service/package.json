@@ -70,5 +70,8 @@
     "collectCoverageFrom": ["**/*.(t|j)s", "!**/*.module.ts", "!**/main.ts"],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }
