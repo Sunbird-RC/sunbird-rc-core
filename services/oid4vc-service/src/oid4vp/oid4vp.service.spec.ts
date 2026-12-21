@@ -515,48 +515,33 @@ describe('Oid4vpService — submitResponse', () => {
       );
     });
 
-    it('rejects a VP whose proof key belongs to a DID other than the claimed holder', async () => {
-      const service = makeService();
-      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
-      const vp = {
-        holder: 'did:rcw:holder-1',
-        proof: { verificationMethod: 'did:rcw:attacker#key-1', challenge: 'nonce-1', domain: clientId },
-        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
-      };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
-      await expectForbidden(
-        service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
-        'holder does not match the presentation proof verificationMethod',
-      );
-      expect(credentials.verify).not.toHaveBeenCalled();
-    });
+    describe('holder must own the key that signed the presentation', () => {
+      async function submitLdp(vm: any) {
+        const service = makeService();
+        const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
+        const vp = {
+          holder: 'did:rcw:holder-1',
+          proof: { ...(vm === undefined ? {} : { verificationMethod: vm }), challenge: 'nonce-1', domain: clientId },
+          verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+        };
+        credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
+        dcql.evaluate.mockReturnValue({ satisfied: true, matched: { c: {} } });
+        return { service, state, vp, submit: () => service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }) };
+      }
 
-    it('rejects a VP whose proof names no verificationMethod', async () => {
-      const service = makeService();
-      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
-      const vp = {
-        holder: 'did:rcw:holder-1',
-        proof: { challenge: 'nonce-1', domain: clientId },
-        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
-      };
-      await expectForbidden(
-        service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
-        'holder does not match the presentation proof verificationMethod',
-      );
-    });
+      it.each([
+        ['a DID other than the claimed holder', 'did:rcw:attacker#key-1'],
+        ['no verificationMethod', undefined],
+      ])('rejects a VP whose proof key is %s', async (_label, vm) => {
+        const { submit } = await submitLdp(vm);
+        await expectForbidden(submit(), 'holder does not match the presentation proof verificationMethod');
+        expect(credentials.verify).not.toHaveBeenCalled();
+      });
 
-    it('accepts a proof verificationMethod given as an object with an id', async () => {
-      const service = makeService();
-      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
-      const vp = {
-        holder: 'did:rcw:holder-1',
-        proof: { verificationMethod: { id: 'did:rcw:holder-1#key-1' }, challenge: 'nonce-1', domain: clientId },
-        verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
-      };
-      credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
-      dcql.evaluate.mockReturnValue({ satisfied: true, matched: { c: {} } });
-      const result = await service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) });
-      expect(result).toEqual({ redirect_uri: null, status: 'ok' });
+      it('accepts a proof verificationMethod given as an object with an id', async () => {
+        const { submit } = await submitLdp({ id: 'did:rcw:holder-1#key-1' });
+        expect(await submit()).toEqual({ redirect_uri: null, status: 'ok' });
+      });
     });
 
     it('rejects on a VP proof nonce mismatch', async () => {
@@ -891,34 +876,26 @@ describe('Oid4vpService — submitResponse', () => {
       expect(stored.result.credentials[0].issuer).toBe('did:rcw:issuer-1');
     });
 
-    it('rejects an mdoc whose issuer certificate is not bound to a DID', async () => {
-      const service = makeService();
-      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'mso_mdoc' }] } });
-      (buildSessionTranscript as jest.Mock).mockReturnValue(Buffer.from('transcript'));
-      (verifyMdocPresentation as jest.Mock).mockResolvedValue({
-        verified: true,
-        documents: [{ docType: 'org.iso.18013.5.1.mDL', claims: {}, issuerCertificate: 'c2VsZi1zaWduZWQ=' }],
-      });
-      identity.verifyMdocIssuer.mockResolvedValue({ verified: false, error: "key is not a key of DID 'did:rcw:gov'" });
-      await expectForbidden(
-        service.submitResponse({ state, vp_token: JSON.stringify({ c: ['bW9ja19tZG9j'] }), mdoc_generated_nonce: 'mgn-1' }),
+    it.each([
+      [
+        'is not bound to a DID',
+        { docType: 'org.iso.18013.5.1.mDL', claims: {}, issuerCertificate: 'c2VsZi1zaWduZWQ=' },
+        { verified: false, error: "key is not a key of DID 'did:rcw:gov'" },
         'mdoc issuer not trusted',
-      );
-    });
-
-    it('rejects an mdoc document that carries no issuer certificate', async () => {
+        1,
+      ],
+      ['is missing', { docType: 'org.iso.18013.5.1.mDL', claims: {} }, undefined, 'mdoc has no issuer certificate', 0],
+    ])('rejects an mdoc whose issuer certificate %s', async (_label, document, binding, message, bindingCalls) => {
       const service = makeService();
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'mso_mdoc' }] } });
       (buildSessionTranscript as jest.Mock).mockReturnValue(Buffer.from('transcript'));
-      (verifyMdocPresentation as jest.Mock).mockResolvedValue({
-        verified: true,
-        documents: [{ docType: 'org.iso.18013.5.1.mDL', claims: {} }],
-      });
+      (verifyMdocPresentation as jest.Mock).mockResolvedValue({ verified: true, documents: [document] });
+      if (binding) identity.verifyMdocIssuer.mockResolvedValue(binding);
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: ['bW9ja19tZG9j'] }), mdoc_generated_nonce: 'mgn-1' }),
-        'mdoc has no issuer certificate',
+        message as string,
       );
-      expect(identity.verifyMdocIssuer).not.toHaveBeenCalled();
+      expect(identity.verifyMdocIssuer).toHaveBeenCalledTimes(bindingCalls as number);
     });
 
     it('rejects when mdoc_generated_nonce is missing', async () => {
