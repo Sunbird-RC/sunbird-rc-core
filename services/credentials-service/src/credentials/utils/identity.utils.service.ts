@@ -2,6 +2,7 @@ import { HttpService } from '@nestjs/axios';
 import { AxiosResponse } from '@nestjs/terminus/dist/health-indicator/http/axios.interfaces';
 import { DIDDocument, CredentialPayload, IssuerType } from 'vc.types';
 import {
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -46,6 +47,15 @@ export class IdentityUtilsService {
         );
         return signedVCResponse.data as W3CCredential;
     } catch (err) {
+      // identity-service refusing the document (400) or not knowing the signer (404) is the caller's
+      // problem: keep its status. Anything else, including 401 and 403 (our own service token or
+      // key authority), is a failure of ours.
+      const status = err?.response?.status;
+      if (status === 400 || status === 404) {
+        const message = err.response.data?.message;
+        this.logger.warn(`identity-service refused to sign (${status}): ${JSON.stringify(message)}`);
+        throw new HttpException(message ?? 'Error signing VC', status);
+      }
       console.log(err);
       this.logger.error('Error signing VC: ', err);
       throw new InternalServerErrorException('Error signing VC');

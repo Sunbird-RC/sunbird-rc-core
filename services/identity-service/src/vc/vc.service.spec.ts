@@ -88,6 +88,26 @@ describe('VcService', () => {
     expect(await service.verify(didDoc.id, signed)).toBe(true);
   });
 
+  it('a document JSON-LD cannot process (undefined term) is a 400, not a 500', async () => {
+    const strict = { '@context': ['https://www.w3.org/ns/credentials/v2'], type: ['VerifiableCredential'], issuer: didDoc.id, undefinedTerm: 'x' };
+    await expect(service.sign(didDoc.id, strict)).rejects.toThrow(BadRequestException);
+  });
+
+  it('a context that cannot be loaded is a 500, not a 400', async () => {
+    const err = Object.assign(new Error('network down'), { name: 'jsonld.LoadDocumentError' });
+    jest.spyOn(t.signing, 'sign').mockRejectedValueOnce(err);
+    await expect(service.sign(didDoc.id, signPayload)).rejects.toThrow(InternalServerErrorException);
+  });
+
+  it.each([[undefined], [null], [''], [{ id: 'did:x', name: 'obj' }], [42]])('a signer DID of %p is a 400, not a database error', async (did) => {
+    await expect(service.sign(did as any, signPayload)).rejects.toThrow(BadRequestException);
+  });
+
+  it('a signing failure that is not the document is still a 500', async () => {
+    jest.spyOn(t.signing, 'sign').mockRejectedValueOnce(new Error('key provider down'));
+    await expect(service.sign(didDoc.id, signPayload)).rejects.toThrow(InternalServerErrorException);
+  });
+
   it('denies callers from another authority', async () => {
     process.env.ENFORCE_KEY_AUTHORITY = 'true';
     const owned = await didService.generateDID({ alsoKnownAs: [], services: [], method: 'test' }, { authority: 'moe' });

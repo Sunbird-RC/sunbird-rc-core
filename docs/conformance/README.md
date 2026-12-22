@@ -53,7 +53,7 @@ make build scan-images      # build every image, then scan it (needs trivy)
 
 | Suite | Status | Blocked by |
 |---|---|---|
-| W3C VC Data Model 2.0 test suite | Integrated, report only (`conformance.yml`). 29 of 59 pass | `did:key` resolution and VC 2.0 data model gaps. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
+| W3C VC Data Model 2.0 test suite | Integrated, report only (`conformance.yml`). 28 of 59 pass | VC 2.0 data model validation on issue (22 tests) and `DataIntegrityProof` presentations (9 tests). See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | W3C Data Integrity EdDSA / ECDSA cryptosuite suites | Integrated, report only (`conformance.yml`). EdDSA 40 of 43, ECDSA 48 of 52 pass (1 pending) | `did:key` resolution. Most verifier passes are rejections of credentials RC can't resolve. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | W3C Bitstring Status List suite | Integrated, report only (`conformance.yml`), with the status list on. 19 of 27 pass, 0 fail, 8 pending (optional features RC doesn't use) | The suite never revokes or suspends a credential, so it checks the status list format, not revocation. See [EXCEPTIONS.md](EXCEPTIONS.md#w3c-vc-suites) |
 | OIDF OpenID4VCI conformance | Metadata test integrated, report only (`conformance.yml`). Flow tests not run | The flow tests need DPoP and client authentication (`private_key_jwt`, mTLS or attestation), which aren't ticketed yet. Authorization Code + PKCE works only through an external OIDC provider, which the test stack doesn't include. See [EXCEPTIONS.md](EXCEPTIONS.md#oidf-conformance) |

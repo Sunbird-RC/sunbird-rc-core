@@ -271,6 +271,58 @@ describe('CredentialsService.issueCredential', () => {
       await expect(service.issueCredential(request())).rejects.toThrow(BadRequestException);
     });
 
+    it('an issuer given as an object is signed with its DID string, not the object', async () => {
+      const { service, statusList, formatService, prisma } = build();
+      statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });
+      statusList.buildCredentialStatus.mockReturnValue({ type: 'BitstringStatusListEntry' });
+      formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+      const req = request();
+      req.credential.issuer = { id: 'did:i', name: 'Issuer' } as any;
+      await service.issueCredential(req);
+      expect(formatService.signInFormat.mock.calls[0][1]).toBe('did:i');
+    });
+
+    it.each([
+      ['a subject without an id', { name: 'x' }, null],
+      ['several subjects', [{ id: 'did:s1' }, { id: 'did:s2' }], null],
+      ['a subject with an id', { id: 'did:s1' }, 'did:s1'],
+    ])('stores the subject id for %s as %p', async (_label, subject, expected) => {
+      const { service, statusList, formatService, prisma } = build();
+      statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });
+      statusList.buildCredentialStatus.mockReturnValue({ type: 'BitstringStatusListEntry' });
+      formatService.signInFormat.mockResolvedValue({ signed: { a: 1 }, enveloped: undefined });
+      prisma.verifiableCredentials.create.mockResolvedValue({ credential_schema: 's', updated_at: new Date(), tags: [], signed: {} });
+      const req = request();
+      req.credential.credentialSubject = subject as any;
+      await service.issueCredential(req);
+      expect(prisma.verifiableCredentials.create.mock.calls[0][0].data.subjectId).toBe(expected);
+    });
+
+    it.each([['dc+sd-jwt'], ['mso_mdoc'], ['jwt_vc_json']])('a list of subjects is a 400 for %s and nothing is signed', async (format) => {
+      const { service, formatService } = build();
+      const req: any = request();
+      req.format = format;
+      req.credential.credentialSubject = [{ id: 'did:s1' }, { id: 'did:s2' }];
+      await expect(service.issueCredential(req)).rejects.toThrow(BadRequestException);
+      expect(formatService.signInFormat).not.toHaveBeenCalled();
+    });
+
+    it.each([[undefined], [null], [''], [{}], [{ name: 'no id' }], [42]])('an issuer of %p is a 400 and nothing is signed', async (issuer) => {
+      const { service, formatService } = build();
+      const req = request();
+      req.credential.issuer = issuer as any;
+      await expect(service.issueCredential(req)).rejects.toThrow(BadRequestException);
+      expect(formatService.signInFormat).not.toHaveBeenCalled();
+    });
+
+    it('an issuer identity-service does not know (404 while allocating the status position) stays a 404', async () => {
+      const { service, statusList, formatService } = build();
+      statusList.allocateIndex.mockRejectedValue(new NotFoundException('Signer DID not found!'));
+      await expect(service.issueCredential(request())).rejects.toThrow(NotFoundException);
+      expect(formatService.signInFormat).not.toHaveBeenCalled();
+    });
+
     it('any other signing failure is still a 500', async () => {
       const { service, statusList, formatService } = build();
       statusList.allocateIndex.mockResolvedValue({ statusListCredential: 'list-1', index: 3 });

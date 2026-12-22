@@ -93,9 +93,12 @@ export class SchemaUtilsSerivce {
     );
 
     const validate = ajv.compile(schema);
-    return {
-      valid: validate(credential?.credentialSubject),
-      errors: validate.errors,
-    };
+    // A VC 2.0 credentialSubject may be an array; each subject has to match the schema.
+    const subject = credential?.credentialSubject;
+    const subjects = Array.isArray(subject) && subject.length ? subject : [subject];
+    for (const s of subjects) {
+      if (!validate(s)) return { valid: false, errors: validate.errors };
+    }
+    return { valid: true, errors: validate.errors };
   }
 }
