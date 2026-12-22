@@ -120,6 +120,9 @@ public class RegistryHelperTest {
 	@Mock
 	private ClaimRequestClient claimRequestClient;
 
+	@Mock
+	private OID4VCIService oid4vciService;
+
 	@Autowired
 	private KieContainer kieContainer;
 
@@ -532,6 +535,69 @@ public class RegistryHelperTest {
 		ReflectionTestUtils.setField(registryHelper, "attestationPolicySearchEnabled", true);
 		registryHelper.updateState(pluginResponseMessage);
 		verify(registryHelper, times(0)).triggerAttestation(any(), any());
+	}
+
+	/** Grants a claim for a policy built from the given JSON; returns the metadata handed to the state machine. */
+	private ObjectNode grantAndCaptureMetadata(ObjectNode policy) throws Exception {
+		mockDefinitionManager();
+		PluginResponseMessage pluginResponseMessage = PluginResponseMessage.builder()
+				.attestationUUID("test-1")
+				.sourceEntity("Student")
+				.policyName("testAttestationPolicy")
+				.sourceUUID("1-b4907dc2-d3a8-49dc-a933-2b473bdd2ddb")
+				.status("GRANT_CLAIM")
+				.response("{}")
+				.build();
+		ObjectNode attestationPolicyObject = JsonNodeFactory.instance.objectNode();
+		ArrayNode attestationArrayNodes = JsonNodeFactory.instance.arrayNode();
+		policy.put("name", "testAttestationPolicy");
+		attestationArrayNodes.add(policy);
+		attestationPolicyObject.set(ATTESTATION_POLICY, attestationArrayNodes);
+		when(searchService.search(any(), anyString())).thenReturn(attestationPolicyObject);
+		when(readService.getEntity(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any())).thenReturn(getMockStudent());
+		registryHelper.entityStateHelper = mock(EntityStateHelper.class);
+		when(registryHelper.entityStateHelper.manageState(any(), any(), any(), any(), any())).thenReturn(getMockStudent());
+		when(dbConnectionInfoMgr.getUuidPropertyName()).thenReturn("osid");
+		ReflectionTestUtils.setField(registryHelper, "attestationPolicySearchEnabled", true);
+		registryHelper.updateState(pluginResponseMessage);
+		ArgumentCaptor<ObjectNode> metaData = ArgumentCaptor.forClass(ObjectNode.class);
+		verify(registryHelper.entityStateHelper).manageState(any(), any(), any(), any(), metaData.capture());
+		return metaData.getValue();
+	}
+
+	@Test
+	public void shouldStoreWalletOfferWhenGrantingAPolicyThatNamesACredentialConfiguration() throws Exception {
+		when(oid4vciService.isEnabled()).thenReturn(true);
+		when(oid4vciService.createAuthorizationCodeOffer("did:schema:marks")).thenReturn("openid-credential-offer://?credential_offer=x");
+		ObjectNode policy = JsonNodeFactory.instance.objectNode();
+		policy.put("oid4vcCredentialConfigurationId", "did:schema:marks");
+
+		ObjectNode metaData = grantAndCaptureMetadata(policy);
+
+		assertEquals("openid-credential-offer://?credential_offer=x", metaData.get("credentialOffer").asText());
+	}
+
+	@Test
+	public void shouldGrantWithoutWalletOfferWhenNoneCouldBeMade() throws Exception {
+		when(oid4vciService.isEnabled()).thenReturn(true);
+		when(oid4vciService.createAuthorizationCodeOffer(any())).thenReturn(null);
+
+		ObjectNode metaData = grantAndCaptureMetadata(JsonNodeFactory.instance.objectNode());
+
+		assertFalse(metaData.has("credentialOffer"));
+		assertTrue(metaData.has("attestedData"));
+	}
+
+	@Test
+	public void shouldNotAskForWalletOfferWhenOid4vcIsDisabled() throws Exception {
+		when(oid4vciService.isEnabled()).thenReturn(false);
+		ObjectNode policy = JsonNodeFactory.instance.objectNode();
+		policy.put("oid4vcCredentialConfigurationId", "did:schema:marks");
+
+		ObjectNode metaData = grantAndCaptureMetadata(policy);
+
+		verify(oid4vciService, never()).createAuthorizationCodeOffer(any());
+		assertFalse(metaData.has("credentialOffer"));
 	}
 
 	@Test

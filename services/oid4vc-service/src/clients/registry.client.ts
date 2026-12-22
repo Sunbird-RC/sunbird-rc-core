@@ -2,8 +2,25 @@ import { HttpService } from '@nestjs/axios';
 import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { loadConfig, type RelatedEntitySpec } from '../config/configuration';
+import { AmbiguousSubjectError, SubjectNotAttestedError } from '../claims/claim-source.interface';
 import type { ClaimSource } from '../oid4vci/registry-claims.util';
-import { AmbiguousSubjectError } from '../claims/claim-source.interface';
+
+/**
+ * Attestation state of an approved entry. The registry moves an entry from
+ * PUBLISHED to INVALID when the record is edited through its PUT update
+ * endpoints, but does so in the background after the edit is saved. Edits
+ * through POST /api/v1/{entity}/{id}/{property} do not cancel approvals.
+ */
+const ATTESTED = 'PUBLISHED';
+
+/**
+ * How many related records one search returns. Unapproved records are filtered
+ * out after the search, so a small limit could return only unapproved ones while
+ * an approved one is left out. One request, not pages: the registry's search has
+ * no sort order, so separate pages can repeat or skip records. 2000 is the
+ * registry's own default search limit (`search.limit`).
+ */
+const RELATED_SEARCH_LIMIT = 2000;
 
 /**
  * Reads entity records from the Sunbird RC registry.
@@ -23,7 +40,30 @@ export class RegistryClient {
   private readonly logger = new Logger(RegistryClient.name);
   private readonly config = loadConfig();
 
-  constructor(private readonly http: HttpService) {}
+  constructor(private readonly http: HttpService) {
+    if (!this.enabled) return;
+    // Refused at startup rather than warned about: this setting decides what may
+    // be issued, and a part of it that silently does not apply issues
+    // credentials it was meant to stop.
+    const { subjectEntity, related, requiredAttestations } = this.config.registrySources;
+    const { byEntity, malformed } = requiredAttestations;
+    if (malformed.length) {
+      throw new Error(
+        `REGISTRY_REQUIRED_ATTESTATIONS entries must be Entity.policy; ` +
+          `not: ${malformed.join(', ')}`,
+      );
+    }
+    // Entity names are case-sensitive, and a requirement on an entity this
+    // service never reads would never be checked.
+    const read = new Set([subjectEntity, ...related.map((r) => r.entity)]);
+    const unread = [...byEntity.keys()].filter((entity) => !read.has(entity));
+    if (unread.length) {
+      throw new Error(
+        `REGISTRY_REQUIRED_ATTESTATIONS names ${unread.join(', ')}, which is neither ` +
+          `REGISTRY_SUBJECT_ENTITY nor in REGISTRY_RELATED_ENTITIES (names are case-sensitive)`,
+      );
+    }
+  }
 
   get enabled(): boolean {
     return Boolean(this.config.registryBaseUrl);
@@ -34,11 +74,12 @@ export class RegistryClient {
   }
 
   /**
-   * Searches one entity type. The service account's own token is used, not the
-   * holder's: a citizen's token carries the `citizen` role and the registry
-   * refuses reads with it, yet the record is legitimately needed to issue to
-   * them. Authorisation is enforced by the caller instead — a holder only ever
-   * reaches the record named by their own token's subject claim.
+   * Searches one entity type, sending no token. The registry's search endpoint
+   * does not read one: it is open to everyone unless the schema sets
+   * `enableSearch: false` (the default is true), and then refused for everyone.
+   * The holder's token is deliberately not forwarded either. Authorisation is
+   * enforced by the caller instead — a holder only ever reaches the record named
+   * by their own token's subject claim.
    */
   async search<T = Record<string, any>>(
     entity: string,
@@ -107,6 +148,7 @@ export class RegistryClient {
       );
     }
 
+    const required = this.config.registrySources.requiredAttestations.byEntity;
     const [subject, ...relatedRecords] = await Promise.all([
       // Fetches two rows so a second match is detected: it means the key does not
       // identify a single record, and picking either would issue one holder's data
@@ -125,15 +167,36 @@ export class RegistryClient {
         return rows[0];
       }),
       ...related.map((spec) =>
-        this.search(spec.entity, { [subjectKey]: { eq: subjectId } })
+        this.search(spec.entity, { [subjectKey]: { eq: subjectId } }, RELATED_SEARCH_LIMIT)
+          .then((rows) => {
+            if (rows.length >= RELATED_SEARCH_LIMIT) {
+              this.logger.warn(
+                `${spec.entity} has ${RELATED_SEARCH_LIMIT} or more records for this subject; ` +
+                  `only ${RELATED_SEARCH_LIMIT} were considered.`,
+              );
+            }
+            return rows;
+          })
           // An entity a deployment has not created answers 4xx. That must not
           // fail issuance of credentials which never needed it: treated as "no
           // records", so the resolver reports any REQUIRED claim it fed as
           // missing, which names the real problem instead of a 500.
           .catch(() => [] as Record<string, any>[])
-          .then((rows) => this.pickOne(rows, spec)),
+          // Records still awaiting approval are left out before choosing, so the
+          // newest APPROVED one is used rather than a newer unapproved one.
+          .then((rows) =>
+            this.pickOne(
+              rows.filter((r) => this.unattested(r, required.get(spec.entity)).length === 0),
+              spec,
+            ),
+          ),
       ),
     ]);
+
+    const notAttested = subject ? this.unattested(subject, required.get(subjectEntity)) : [];
+    if (notAttested.length) {
+      throw new SubjectNotAttestedError('registry', subjectId, notAttested);
+    }
 
     return {
       subject,
@@ -142,6 +205,18 @@ export class RegistryClient {
         ...related.map((spec, i) => ({ entity: spec.entity, record: relatedRecords[i] })),
       ],
     };
+  }
+
+  /**
+   * The required policies this record has no approved entry for. The registry
+   * keeps each policy's attestations as an array field named after the policy;
+   * a missing or empty field means none was ever approved.
+   */
+  private unattested(record: Record<string, any>, policies: string[] = []): string[] {
+    return policies.filter(
+      (policy) =>
+        !(Array.isArray(record?.[policy]) && record[policy].some((a: any) => a?._osState === ATTESTED)),
+    );
   }
 
   /** The one record a credential should describe, per the entity's sort order. */

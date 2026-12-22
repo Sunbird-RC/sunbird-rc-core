@@ -28,6 +28,7 @@ rule "Set state as Published when Claim is approved"
     then
         stateDefinition.setState(States.PUBLISHED);
         stateDefinition.setAttestationData();
+        stateDefinition.setCredentialOffer();
 end
 
 rule "Set state as Rejected when Claim is rejected"

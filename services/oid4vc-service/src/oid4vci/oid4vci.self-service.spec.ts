@@ -2,7 +2,7 @@ import { Oid4vciService } from './oid4vci.service';
 import { MemoryStoreService } from '../session/memory-store.service';
 import { ClaimSourceFactory } from '../claims/claim-source.factory';
 import { RegistryClaimSource } from '../claims/registry.claim-source';
-import { AmbiguousSubjectError } from '../claims/claim-source.interface';
+import { AmbiguousSubjectError, SubjectNotAttestedError } from '../claims/claim-source.interface';
 
 // Wallet self-service issuance: a holder signs into Keycloak from their own
 // wallet and is issued the credential for THEIR record.
@@ -301,6 +301,18 @@ describe('Oid4vciService wallet self-service issuance', () => {
     // "no record", not "no registry record": the holder's records may live in the
     // issuing authority's own database, so the message must not name ours.
     await expect(requestCredential(service)).rejects.toThrow(/no record for farmerId/);
+  });
+
+  it('refuses a record that has not been approved, naming the attestation', async () => {
+    tokens.validateAccessToken.mockResolvedValue(keycloakToken('FRM-000123'));
+    registry.subjectSources.mockRejectedValue(
+      new SubjectNotAttestedError('registry', 'FRM-000123', ['landAttestation']),
+    );
+
+    await expect(requestCredential(makeService())).rejects.toThrow(
+      /has not been approved for this credential yet \(landAttestation\)/,
+    );
+    expect(credentials.issue).not.toHaveBeenCalled();
   });
 
   it('refuses when the record is missing a required claim, naming it', async () => {
