@@ -58,8 +58,8 @@ notification:
   topic: ${notification_topic:notify}
 
 invite:
-  required_validation_enabled: ${invite_required_validation_enabled:true}
-  signature_enabled: ${invite_signature_enabled:true}
+  required_validation_enabled: ${invite_required_validation_enabled:false}
+  signature_enabled: ${invite_signature_enabled:false}
 
 cors:
   # By default, allowing all domains to access this service. Choose a particular domain,

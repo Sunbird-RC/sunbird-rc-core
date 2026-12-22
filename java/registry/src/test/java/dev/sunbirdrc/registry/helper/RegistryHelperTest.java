@@ -873,7 +873,7 @@ public class RegistryHelperTest {
 		when(registryService.addEntity(any(), any(), any(), anyBoolean())).thenReturn(UUID.randomUUID().toString());
 		when(shardManager.getShard(any())).thenReturn(new Shard());
 		ReflectionTestUtils.setField(registryHelper, "workflowEnabled", true);
-		ReflectionTestUtils.setField(registryHelper, "skipRequiredValidationForInvite", false);
+		ReflectionTestUtils.setField(registryHelper, "requiredValidationEnabledForInvite", true);
 		try {
 			registryHelper.inviteEntity(inviteJson, "", false);
 		} catch (MiddlewareHaltException e) {
@@ -891,12 +891,37 @@ public class RegistryHelperTest {
 		when(registryService.addEntity(any(), any(), any(), anyBoolean())).thenReturn(UUID.randomUUID().toString());
 		when(shardManager.getShard(any())).thenReturn(new Shard());
 		ReflectionTestUtils.setField(registryHelper, "workflowEnabled", true);
-		ReflectionTestUtils.setField(registryHelper, "skipRequiredValidationForInvite", true);
+		ReflectionTestUtils.setField(registryHelper, "requiredValidationEnabledForInvite", false);
 		doNothing().when(notificationHelper).sendNotification(any(), any());
 		registryHelper.inviteEntity(inviteJson, "", false);
 		Mockito.verify(registryService).addEntity(shardCapture.capture(), userIdCapture.capture(), inputJsonCapture.capture(), anyBoolean());
 		assertEquals("{\"Institute\":{\"email\":\"gecasu.ihises@tovinit.com\",\"osOwner\":[\"" + testUserId + "\"]}}", inputJsonCapture.getValue().toString());
 		verify(notificationHelper, times(1)).sendNotification(any(), any());
+	}
+
+	@Test
+	public void shouldSignInvitedEntityWhenInviteSignatureEnabled() throws Exception {
+		assertInviteSkipSignature(true, false);
+	}
+
+	@Test
+	public void shouldNotSignInvitedEntityWhenInviteSignatureDisabled() throws Exception {
+		assertInviteSkipSignature(false, true);
+	}
+
+	private void assertInviteSkipSignature(boolean signatureEnabled, boolean expectedSkipSignature) throws Exception {
+		JsonNode inviteJson = new ObjectMapper().readTree("{\"Institute\":{\"email\":\"gecasu.ihises@tovinit.com\"}}");
+		mockDefinitionManager();
+		mockValidationService();
+		when(identityManager.createUser(any())).thenReturn("be6d30e9-7c62-4a05-b4c8-ee28364da8e4");
+		when(registryService.addEntity(any(), any(), any(), anyBoolean())).thenReturn(UUID.randomUUID().toString());
+		when(shardManager.getShard(any())).thenReturn(new Shard());
+		ReflectionTestUtils.setField(registryHelper, "workflowEnabled", true);
+		ReflectionTestUtils.setField(registryHelper, "requiredValidationEnabledForInvite", false);
+		ReflectionTestUtils.setField(registryHelper, "signatureEnabledForInvite", signatureEnabled);
+		doNothing().when(notificationHelper).sendNotification(any(), any());
+		registryHelper.inviteEntity(inviteJson, "", false);
+		Mockito.verify(registryService).addEntity(any(), any(), any(), eq(expectedSkipSignature));
 	}
 
 	@Test

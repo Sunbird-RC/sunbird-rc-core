@@ -96,8 +96,8 @@ public class RegistryHelper {
 
     @Value("${authentication.enabled:true}") boolean securityEnabled;
     @Value("${notification.service.enabled}") boolean notificationEnabled;
-    @Value("${invite.required_validation_enabled}") boolean skipRequiredValidationForInvite = true;
-    @Value("${invite.signature_enabled}") boolean skipSignatureForInvite = true;
+    @Value("${invite.required_validation_enabled}") boolean requiredValidationEnabledForInvite = false;
+    @Value("${invite.signature_enabled}") boolean signatureEnabledForInvite = false;
     @Autowired(required = false)
     private NotificationHelper notificationHelper;
     @Autowired
@@ -224,7 +224,7 @@ public class RegistryHelper {
     }
 
     public String inviteEntity(JsonNode inputJson, String userId, boolean checkAsync) throws Exception {
-        String entityId = addEntityHandler(inputJson, userId, skipRequiredValidationForInvite, skipSignatureForInvite, checkAsync);
+        String entityId = addEntityHandler(inputJson, userId, !requiredValidationEnabledForInvite, !signatureEnabledForInvite, checkAsync);
         if(notificationEnabled) notificationHelper.sendNotification(inputJson, INVITE);
         return entityId;
     }
