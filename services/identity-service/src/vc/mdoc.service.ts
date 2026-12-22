@@ -177,11 +177,16 @@ export class MdocService {
     try {
       const didDoc = await this.didService.resolveDID(issuer);
       const certKey = await webcrypto.subtle.exportKey('jwk', await cert.publicKey.export(webcrypto));
+      const assertion = new Set((didDoc.assertionMethod || []).map((a: any) => a?.id ?? a));
+      const revoked = new Set(
+        (await this.registry.listByAlgorithm('P-256')).filter((k) => k.status === 'REVOKED').map((k) => k.id),
+      );
       const bound = (didDoc.verificationMethod || []).some(
         (vm: any) => vm?.publicKeyJwk?.kty === 'EC' && vm.publicKeyJwk.crv === 'P-256'
-          && vm.publicKeyJwk.x === certKey.x && vm.publicKeyJwk.y === certKey.y,
+          && vm.publicKeyJwk.x === certKey.x && vm.publicKeyJwk.y === certKey.y
+          && assertion.has(vm.id) && !revoked.has(vm.id),
       );
-      if (!bound) return { verified: false, error: `mdoc issuer certificate key is not a key of DID '${issuer}'` };
+      if (!bound) return { verified: false, error: `mdoc issuer certificate key is not an active issuing key of DID '${issuer}'` };
       return { verified: true, issuer };
     } catch (err) {
       return { verified: false, error: `mdoc issuer DID '${issuer}' could not be verified: ${err}` };

@@ -294,6 +294,26 @@ describe('JwtSignerService', () => {
         expect(await service.verifyJwt(token)).toEqual({ verified: false, error: 'Token has no iss claim' });
       });
 
+      it('rejects a token whose iss differs from the DID the caller pinned', async () => {
+        const token = await signedBy(otherDID, { iss: signerDID });
+        const result = await service.verifyJwt(token, otherDID);
+        expect(result.verified).toBe(false);
+        expect(result.error).toContain(`does not match signing DID '${otherDID}'`);
+      });
+
+      it('rejects a top-level issuer (VC-JOSE) that differs from the signing DID', async () => {
+        const token = await signedBy(otherDID, { iss: otherDID, issuer: { id: signerDID } });
+        expect((await service.verifyJwt(token)).verified).toBe(false);
+      });
+
+      it('rejects an SD-JWT disclosure that replaces a signed claim', async () => {
+        const disclosure = Buffer.from(JSON.stringify(['salt', 'iss', signerDID])).toString('base64url');
+        const digest = (service as any).disclosureDigest(disclosure);
+        const jws = await signedBy(otherDID, { iss: otherDID, _sd: [digest], _sd_alg: 'sha-256' });
+        const result = await service.verifySdJwt(`${jws}~${disclosure}~`);
+        expect(result).toEqual({ verified: false, error: "Disclosure cannot set reserved or signed claim 'iss'" });
+      });
+
       it('does not require iss when the caller pins the signer DID', async () => {
         const token = await signedBy(otherDID, { sub: 'x' });
         expect((await service.verifyJwt(token, otherDID)).verified).toBe(true);

@@ -38,6 +38,7 @@ describe('MdocService', () => {
       didDoc: JSON.stringify({
         id: signerDID,
         verificationMethod: [{ id: vmId, type: 'JsonWebKey2020', controller: signerDID, publicKeyJwk }],
+        assertionMethod: [vmId],
       }),
     });
   }
@@ -178,7 +179,26 @@ describe('MdocService', () => {
       await primeSigner();
       const result = await service.verifyMdoc(await forgeMdoc(signerDID));
       expect(result.verified).toBe(false);
-      expect(result.error).toContain(`is not a key of DID '${signerDID}'`);
+      expect(result.error).toContain(`is not an active issuing key of DID '${signerDID}'`);
+    });
+
+    it('rejects an mdoc signed by a revoked key of the issuer DID', async () => {
+      await primeSigner();
+      const mdoc = await service.signMdoc(signerDID, docType, { 'org.iso.18013.5.1': { given_name: 'Alice' } });
+      await t.registry.setStatus(vmId, 'REVOKED');
+      const result = await service.verifyMdoc(mdoc);
+      expect(result.verified).toBe(false);
+      expect(result.error).toContain('is not an active issuing key');
+    });
+
+    it('rejects an mdoc signed by a key the DID does not list under assertionMethod', async () => {
+      await primeSigner();
+      const mdoc = await service.signMdoc(signerDID, docType, { 'org.iso.18013.5.1': { given_name: 'Alice' } });
+      const doc = JSON.parse((await prisma.identity.findUnique()).didDoc);
+      didService.resolveDID.mockResolvedValue({ ...doc, assertionMethod: [] });
+      const result = await service.verifyMdoc(mdoc);
+      expect(result.verified).toBe(false);
+      expect(result.error).toContain('is not an active issuing key');
     });
 
     it('returns verified:false for garbage input', async () => {
