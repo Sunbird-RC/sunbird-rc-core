@@ -11,6 +11,7 @@ import {
 import VcService from './vc.service';
 import { JwtSignerService } from './jwt.service';
 import { MdocService } from './mdoc.service';
+import { X509Certificate } from '@peculiar/x509';
 import { ApiBadRequestResponse, ApiInternalServerErrorResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 @ApiTags('VC')
@@ -98,5 +99,17 @@ export class VcController {
   @Post('/verify-mdoc')
   verifyMdoc(@Body() body: { mdoc: string }) {
     return this.mdocSigner.verifyMdoc(body.mdoc);
+  }
+
+  @ApiOperation({ summary: 'Check that an mdoc issuer certificate (base64 DER) belongs to the DID it names' })
+  @Post('/verify-mdoc-issuer')
+  verifyMdocIssuer(@Body() body: { certificate: string }) {
+    let cert: X509Certificate;
+    try {
+      cert = new X509Certificate(Buffer.from(body.certificate, 'base64'));
+    } catch {
+      return { verified: false, error: 'Malformed mdoc issuer certificate' };
+    }
+    return this.mdocSigner.bindIssuerCertificate(cert);
   }
 }

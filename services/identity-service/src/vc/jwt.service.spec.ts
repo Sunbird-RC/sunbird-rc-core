@@ -45,7 +45,7 @@ describe('JwtSignerService', () => {
       issuerDoc = JSON.parse(data.didDoc);
       return {};
     });
-    const jwt = await service.signJwt(signerDID, payload);
+    const jwt = await service.signJwt(signerDID, { iss: signerDID, ...payload });
     didService.resolveDID.mockResolvedValue(issuerDoc);
     return { jwt, issuerDoc, kid: `${signerDID}#jwt-key-1` };
   }
@@ -57,7 +57,7 @@ describe('JwtSignerService', () => {
       issuerDoc = JSON.parse(data.didDoc);
       return {};
     });
-    const sdJwt = await service.signSdJwt(signerDID, payload, disclosable);
+    const sdJwt = await service.signSdJwt(signerDID, { iss: signerDID, ...payload }, disclosable);
     didService.resolveDID.mockResolvedValue(issuerDoc);
     return { sdJwt, issuerDoc };
   }
@@ -186,7 +186,7 @@ describe('JwtSignerService', () => {
 
       didService.resolveDID.mockResolvedValue(issuerDoc);
       const result = await service.verifyJwt(jwt);
-      expect(result).toEqual({ verified: true, payload: { sub: 'holder-1', claim: 'value' } });
+      expect(result).toEqual({ verified: true, payload: { iss: signerDID, sub: 'holder-1', claim: 'value' } });
     });
 
     it('signs through the key provider and refuses callers from another authority', async () => {
@@ -251,6 +251,75 @@ describe('JwtSignerService', () => {
       expect(result.verified).toBe(false);
     });
 
+    describe('issuer binding', () => {
+      const otherDID = 'did:rcw:other-1';
+
+      // A token signed by another DID's own key, with `kid` pointing at it.
+      async function signedBy(did: string, claims: Record<string, any>) {
+        const keys = await jose.generateKeyPair('ES256', { extractable: true });
+        const jwk = await jose.exportJWK(keys.publicKey);
+        didService.resolveDID.mockResolvedValue({
+          id: did,
+          verificationMethod: [{ id: `${did}#jwt-key-1`, publicKeyJwk: jwk }],
+        });
+        return new jose.SignJWT(claims).setProtectedHeader({ alg: 'ES256', kid: `${did}#jwt-key-1` }).sign(keys.privateKey);
+      }
+
+      it('rejects a token signed by one DID that names another DID as iss', async () => {
+        const forged = await signedBy(otherDID, { iss: signerDID });
+        const result = await service.verifyJwt(forged);
+        expect(result.verified).toBe(false);
+        expect(result.error).toContain(`does not match signing DID '${otherDID}'`);
+      });
+
+      it('rejects the same forgery in an SD-JWT', async () => {
+        const forged = `${await signedBy(otherDID, { iss: signerDID, _sd_alg: 'sha-256' })}~`;
+        const result = await service.verifySdJwt(forged);
+        expect(result.verified).toBe(false);
+        expect(result.error).toContain('Issuer signature invalid');
+      });
+
+      it('rejects a vc.issuer that differs from the signing DID', async () => {
+        const forged = await signedBy(otherDID, { iss: otherDID, vc: { issuer: signerDID } });
+        expect((await service.verifyJwt(forged)).verified).toBe(false);
+      });
+
+      it('accepts vc.issuer given as an object with the signing DID as id', async () => {
+        const token = await signedBy(otherDID, { iss: otherDID, vc: { issuer: { id: otherDID } } });
+        expect((await service.verifyJwt(token)).verified).toBe(true);
+      });
+
+      it('rejects a token with no iss when no signer DID is given', async () => {
+        const token = await signedBy(otherDID, { sub: 'x' });
+        expect(await service.verifyJwt(token)).toEqual({ verified: false, error: 'Token has no iss claim' });
+      });
+
+      it('rejects a token whose iss differs from the DID the caller pinned', async () => {
+        const token = await signedBy(otherDID, { iss: signerDID });
+        const result = await service.verifyJwt(token, otherDID);
+        expect(result.verified).toBe(false);
+        expect(result.error).toContain(`does not match signing DID '${otherDID}'`);
+      });
+
+      it('rejects a top-level issuer (VC-JOSE) that differs from the signing DID', async () => {
+        const token = await signedBy(otherDID, { iss: otherDID, issuer: { id: signerDID } });
+        expect((await service.verifyJwt(token)).verified).toBe(false);
+      });
+
+      it('rejects an SD-JWT disclosure that replaces a signed claim', async () => {
+        const disclosure = Buffer.from(JSON.stringify(['salt', 'iss', signerDID])).toString('base64url');
+        const digest = (service as any).disclosureDigest(disclosure);
+        const jws = await signedBy(otherDID, { iss: otherDID, _sd: [digest], _sd_alg: 'sha-256' });
+        const result = await service.verifySdJwt(`${jws}~${disclosure}~`);
+        expect(result).toEqual({ verified: false, error: "Disclosure cannot set reserved or signed claim 'iss'" });
+      });
+
+      it('does not require iss when the caller pins the signer DID', async () => {
+        const token = await signedBy(otherDID, { sub: 'x' });
+        expect((await service.verifyJwt(token, otherDID)).verified).toBe(true);
+      });
+    });
+
     it('returns verified:false when resolving the DID throws', async () => {
       const { jwt } = await issueJwt();
       didService.resolveDID.mockRejectedValue(new NotFoundException('nope'));
@@ -304,7 +373,7 @@ describe('JwtSignerService', () => {
     it('round-trips: reconstructs all disclosed claims, verified:true', async () => {
       const { sdJwt } = await issueSdJwt({ name: 'Alice', age: 30 }, ['age']);
       const result = await service.verifySdJwt(sdJwt);
-      expect(result).toEqual({ verified: true, claims: { name: 'Alice', age: 30 } });
+      expect(result).toEqual({ verified: true, claims: { iss: signerDID, name: 'Alice', age: 30 } });
     });
 
     it('rejects an invalid issuer signature', async () => {

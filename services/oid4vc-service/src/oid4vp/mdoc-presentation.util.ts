@@ -34,6 +34,10 @@ export interface MdocPresentationResult {
     // MSO validityInfo (ISO-8601). Already enforced by Verifier.verify().
     validFrom?: string;
     validUntil?: string;
+    // The issuer's X.509 certificate (base64 DER) that signed the MSO. The
+    // signature only proves the mdoc matches this certificate; the caller must
+    // still bind it to a DID (identity-service /utils/verify-mdoc-issuer).
+    issuerCertificate?: string;
   }>;
   error?: string;
   // Why it failed, when the failed @auth0/mdl checks say.
@@ -41,7 +45,8 @@ export interface MdocPresentationResult {
 }
 
 // Verifies a CBOR DeviceResponse (base64url-encoded vp_token) — issuer
-// signature, per-item digests, AND device signature/binding against the
+// signature (against the certificate the mdoc carries, which is NOT trusted
+// until bound to an issuer DID by the caller), per-item digests, AND device signature/binding against the
 // given SessionTranscript, all via @auth0/mdl's own Verifier. Public-key-only
 // (issuer cert + device key, both embedded in the credential/response), so
 // this runs directly here rather than round-tripping to identity-service —
@@ -83,11 +88,13 @@ export async function verifyMdocPresentation(
       claims[ns] = doc.getIssuerNameSpace(ns);
     }
     const validity = doc.issuerSigned?.issuerAuth?.decodedPayload?.validityInfo;
+    const certificate = doc.issuerSigned?.issuerAuth?.certificate;
     return {
       docType: doc.docType,
       claims,
       validFrom: validity?.validFrom?.toISOString?.(),
       validUntil: validity?.validUntil?.toISOString?.(),
+      issuerCertificate: certificate ? Buffer.from(certificate.rawData).toString('base64') : undefined,
     };
   });
   return { verified: true, documents };

@@ -70,6 +70,17 @@ export class IdentityClient {
     }
   }
 
+  // Checks that an mdoc issuer certificate (base64 DER) belongs to the DID it names.
+  async verifyMdocIssuer(certificate: string): Promise<{ verified: boolean; issuer?: string; error?: string }> {
+    try {
+      const res = await this.http.axiosRef.post(`${this.baseUrl}/utils/verify-mdoc-issuer`, { certificate });
+      return res.data;
+    } catch (err) {
+      this.logger.error(`Error verifying mdoc issuer: ${err}`);
+      return { verified: false, error: 'Error verifying mdoc issuer' };
+    }
+  }
+
   async getJwks(): Promise<any> {
     const res = await this.http.axiosRef.get(`${this.baseUrl}/.well-known/jwks.json`);
     return res.data;

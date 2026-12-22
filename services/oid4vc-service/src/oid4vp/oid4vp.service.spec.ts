@@ -215,7 +215,11 @@ describe('Oid4vpService — submitResponse', () => {
     process.env = { ...ORIGINAL_ENV };
     process.env.PUBLIC_URL = 'https://verifier.example';
     store = new MemoryStoreService();
-    identity = { signJwt: jest.fn(), resolveDID: jest.fn() };
+    identity = {
+      signJwt: jest.fn(),
+      resolveDID: jest.fn(),
+      verifyMdocIssuer: jest.fn().mockResolvedValue({ verified: true, issuer: 'did:rcw:issuer-1' }),
+    };
     credentials = { verify: jest.fn() };
     tokens = { getIssuerDid: jest.fn().mockReturnValue(undefined) };
     dcql = { evaluate: jest.fn() };
@@ -313,7 +317,7 @@ describe('Oid4vpService — submitResponse', () => {
       const vp = {
         type: ['VerifiablePresentation'],
         holder: 'did:rcw:holder-1',
-        proof: { type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [
           { type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1', name: 'Alice' } },
         ],
@@ -346,7 +350,7 @@ describe('Oid4vpService — submitResponse', () => {
       const vp = {
         type: ['VerifiablePresentation'],
         holder: 'did:rcw:holder-1',
-        proof: { type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [
           { type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1', name: 'Alice' } },
         ],
@@ -394,7 +398,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
@@ -410,7 +414,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       // First call = the VP's own proof (must pass to reach the embedded-VC loop); second = the embedded VC.
@@ -428,7 +432,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify
@@ -445,7 +449,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify
@@ -465,7 +469,7 @@ describe('Oid4vpService — submitResponse', () => {
         const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
         const vp = {
           holder: 'did:rcw:holder-1',
-          proof: {},
+          proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
           verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
         };
         credentials.verify.mockResolvedValue(reply);
@@ -501,7 +505,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:someone-else' } }],
       };
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
@@ -509,6 +513,35 @@ describe('Oid4vpService — submitResponse', () => {
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
         'holder binding failed',
       );
+    });
+
+    describe('holder must own the key that signed the presentation', () => {
+      async function submitLdp(vm: any) {
+        const service = makeService();
+        const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
+        const vp = {
+          holder: 'did:rcw:holder-1',
+          proof: { ...(vm === undefined ? {} : { verificationMethod: vm }), challenge: 'nonce-1', domain: clientId },
+          verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
+        };
+        credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
+        dcql.evaluate.mockReturnValue({ satisfied: true, matched: { c: {} } });
+        return { service, state, vp, submit: () => service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }) };
+      }
+
+      it.each([
+        ['a DID other than the claimed holder', 'did:rcw:attacker#key-1'],
+        ['no verificationMethod', undefined],
+      ])('rejects a VP whose proof key is %s', async (_label, vm) => {
+        const { submit } = await submitLdp(vm);
+        await expectForbidden(submit(), 'holder does not match the presentation proof verificationMethod');
+        expect(credentials.verify).not.toHaveBeenCalled();
+      });
+
+      it('accepts a proof verificationMethod given as an object with an id', async () => {
+        const { submit } = await submitLdp({ id: 'did:rcw:holder-1#key-1' });
+        expect(await submit()).toEqual({ redirect_uri: null, status: 'ok' });
+      });
     });
 
     it('rejects on a VP proof nonce mismatch', async () => {
@@ -542,7 +575,7 @@ describe('Oid4vpService — submitResponse', () => {
     it('rejects a VP with no embedded verifiable credentials', async () => {
       const service = makeService();
       const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
-      const vp = { holder: 'did:rcw:holder-1', proof: {}, verifiableCredential: [] };
+      const vp = { holder: 'did:rcw:holder-1', proof: { verificationMethod: 'did:rcw:holder-1#key-1' }, verifiableCredential: [] };
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
       await expectForbidden(
         service.submitResponse({ state, vp_token: JSON.stringify({ c: [vp] }) }),
@@ -798,7 +831,7 @@ describe('Oid4vpService — submitResponse', () => {
       const vp = {
         type: ['VerifiablePresentation'],
         holder: 'did:rcw:holder-1',
-        proof: { challenge: 'nonce-1', domain: clientId },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify
@@ -826,7 +859,7 @@ describe('Oid4vpService — submitResponse', () => {
       (buildSessionTranscript as jest.Mock).mockReturnValue(Buffer.from('transcript'));
       (verifyMdocPresentation as jest.Mock).mockResolvedValue({
         verified: true,
-        documents: [{ docType: 'org.iso.18013.5.1.mDL', claims: { 'org.iso.18013.5.1': { given_name: 'Alice' } } }],
+        documents: [{ docType: 'org.iso.18013.5.1.mDL', claims: { 'org.iso.18013.5.1': { given_name: 'Alice' } }, issuerCertificate: 'Y2VydA==' }],
       });
       dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
 
@@ -837,8 +870,32 @@ describe('Oid4vpService — submitResponse', () => {
       });
       expect(result).toEqual({ redirect_uri: null, status: 'ok' });
       expect(buildSessionTranscript).toHaveBeenCalledWith('mgn-1', clientId, responseUri, 'nonce-1');
+      expect(identity.verifyMdocIssuer).toHaveBeenCalledWith('Y2VydA==');
       const stored = await store.get<any>(key);
       expect(stored.result.checks).toMatchObject({ holderBinding: 'OK', credentialSignatures: 'OK' });
+      expect(stored.result.credentials[0].issuer).toBe('did:rcw:issuer-1');
+    });
+
+    it.each([
+      [
+        'is not bound to a DID',
+        { docType: 'org.iso.18013.5.1.mDL', claims: {}, issuerCertificate: 'c2VsZi1zaWduZWQ=' },
+        { verified: false, error: "key is not a key of DID 'did:rcw:gov'" },
+        'mdoc issuer not trusted',
+        1,
+      ],
+      ['is missing', { docType: 'org.iso.18013.5.1.mDL', claims: {} }, undefined, 'mdoc has no issuer certificate', 0],
+    ])('rejects an mdoc whose issuer certificate %s', async (_label, document, binding, message, bindingCalls) => {
+      const service = makeService();
+      const { state } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'mso_mdoc' }] } });
+      (buildSessionTranscript as jest.Mock).mockReturnValue(Buffer.from('transcript'));
+      (verifyMdocPresentation as jest.Mock).mockResolvedValue({ verified: true, documents: [document] });
+      if (binding) identity.verifyMdocIssuer.mockResolvedValue(binding);
+      await expectForbidden(
+        service.submitResponse({ state, vp_token: JSON.stringify({ c: ['bW9ja19tZG9j'] }), mdoc_generated_nonce: 'mgn-1' }),
+        message as string,
+      );
+      expect(identity.verifyMdocIssuer).toHaveBeenCalledTimes(bindingCalls as number);
     });
 
     it('rejects when mdoc_generated_nonce is missing', async () => {
@@ -906,7 +963,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state, key } = await pexTxn();
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: { challenge: 'nonce-1', domain: clientId },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
@@ -930,7 +987,7 @@ describe('Oid4vpService — submitResponse', () => {
       return {
         type: ['VerifiablePresentation'],
         holder: 'did:rcw:holder-1',
-        proof: { type: 'JsonWebSignature2020', challenge: 'nonce-1', domain: clientId, jws: `${header}..sig` },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', type: 'JsonWebSignature2020', challenge: 'nonce-1', domain: clientId, jws: `${header}..sig` },
         verifiableCredential: [
           {
             type: ['VerifiableCredential', 'AgeVerificationCredential'],
@@ -1015,7 +1072,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await pexTxn();
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
@@ -1078,7 +1135,7 @@ describe('Oid4vpService — submitResponse', () => {
       const { state } = await pexTxn();
       const vp = {
         holder: 'did:rcw:holder-1',
-        proof: {},
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1' },
         verifiableCredential: [{ type: ['VerifiableCredential'], credentialSubject: { id: 'did:rcw:holder-1' } }],
       };
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK', statusPolicy: 'OK' }], statusCheck: { result: 'OK', accepted: true, details: [] } });
@@ -1260,7 +1317,7 @@ describe('Oid4vpService — submitResponse', () => {
       const vp = {
         type: ['VerifiablePresentation'],
         holder,
-        proof: { type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [
           {
             type: ['VerifiableCredential', 'TestCredential'],
@@ -1354,7 +1411,7 @@ describe('Oid4vpService — submitResponse', () => {
       const vp = {
         type: ['VerifiablePresentation'],
         holder,
-        proof: { type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId, ...proofExtra },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', type: 'Ed25519Signature2020', proofPurpose: 'authentication', challenge: 'nonce-1', domain: clientId, ...proofExtra },
         verifiableCredential: [
           { type: ['VerifiableCredential'], issuer: 'did:web:issuer.example', credentialSubject: { id: holder }, ...vcExtra },
         ],
@@ -1414,7 +1471,7 @@ describe('Oid4vpService — submitResponse', () => {
       credentials.verify.mockResolvedValue({ checks: [{ proof: 'OK', revoked: 'OK' }] });
       const vp = {
         holder,
-        proof: { challenge: 'nonce-1', domain: clientId },
+        proof: { verificationMethod: 'did:rcw:holder-1#key-1', challenge: 'nonce-1', domain: clientId },
         verifiableCredential: [{ credentialSubject: { id: holder } }],
       };
       await service.submitResponse({ state: 'state-1', error: 'access_denied', vp_token: JSON.stringify({ c: [vp] }) });
@@ -1664,7 +1721,7 @@ describe('Oid4vpService — submitResponse', () => {
       const service = makeService();
       const { state, key } = await seedTxn({ dcqlQuery: { credentials: [{ id: 'c', format: 'ldp_vc' }] } });
       const vc = { issuer: 'did:web:i', credentialSubject: { id: holder } };
-      const vp = { holder, proof: { challenge: 'nonce-1', domain: clientId }, verifiableCredential: [vc, vc] };
+      const vp = { holder, proof: { verificationMethod: 'did:rcw:holder-1#key-1', challenge: 'nonce-1', domain: clientId }, verifiableCredential: [vc, vc] };
       credentials.verify
         .mockResolvedValueOnce({ checks: [{ proof: 'OK' }] }) // the VP's own proof
         .mockResolvedValueOnce({ checks: [{ proof: 'OK', revoked: 'OK' }] })
@@ -1682,7 +1739,7 @@ describe('Oid4vpService — submitResponse', () => {
       (buildSessionTranscript as jest.Mock).mockReturnValue(Buffer.from('t'));
       (verifyMdocPresentation as jest.Mock).mockResolvedValue({
         verified: true,
-        documents: [{ docType: 'org.iso.18013.5.1.mDL', claims: {} }],
+        documents: [{ docType: 'org.iso.18013.5.1.mDL', claims: {}, issuerCertificate: 'Y2VydA==' }],
       });
       dcql.evaluate.mockReturnValue({ satisfied: true, matched: {} });
       await service.submitResponse({ state, vp_token: JSON.stringify({ c: ['bW9jaw'] }), mdoc_generated_nonce: 'm' });

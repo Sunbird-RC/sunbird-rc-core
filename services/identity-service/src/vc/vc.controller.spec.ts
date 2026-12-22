@@ -1,3 +1,5 @@
+import * as crypto from 'crypto';
+import * as x509 from '@peculiar/x509';
 import { Test, TestingModule } from '@nestjs/testing';
 import { VcController } from './vc.controller';
 import VcService from './vc.service';
@@ -38,6 +40,7 @@ describe('VcController', () => {
           useFactory: () => ({
             signMdoc: jest.fn(),
             verifyMdoc: jest.fn(),
+            bindIssuerCertificate: jest.fn(),
           }),
         },
       ],
@@ -187,6 +190,30 @@ describe('VcController', () => {
       const result = await controller.verifyMdoc(body);
       expect(result).toEqual(verifyResult);
       expect(mdocSigner.verifyMdoc).toHaveBeenCalledWith(body.mdoc);
+    });
+  });
+
+  describe('verifyMdocIssuer', () => {
+    it('rejects a malformed certificate without consulting the DID binding', async () => {
+      const result = await controller.verifyMdocIssuer({ certificate: 'bm90LWEtY2VydA==' });
+      expect(result).toEqual({ verified: false, error: 'Malformed mdoc issuer certificate' });
+      expect(mdocSigner.bindIssuerCertificate).not.toHaveBeenCalled();
+    });
+
+    it('parses the base64 DER certificate and returns the binding result', async () => {
+      const webcrypto = (crypto as any).webcrypto;
+      x509.cryptoProvider.set(webcrypto);
+      const alg = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' };
+      const keys = await webcrypto.subtle.generateKey(alg, true, ['sign', 'verify']);
+      const cert = await x509.X509CertificateGenerator.createSelfSigned({
+        serialNumber: '01', name: 'CN=did:rcw:issuer-1', signingAlgorithm: alg, keys,
+      });
+      const binding = { verified: true, issuer: 'did:rcw:issuer-1' };
+      jest.spyOn(mdocSigner, 'bindIssuerCertificate').mockResolvedValue(binding);
+
+      const result = await controller.verifyMdocIssuer({ certificate: Buffer.from(cert.rawData).toString('base64') });
+      expect(result).toEqual(binding);
+      expect((mdocSigner.bindIssuerCertificate as jest.Mock).mock.calls[0][0].subject).toBe('CN=did:rcw:issuer-1');
     });
   });
 });
