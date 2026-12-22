@@ -159,7 +159,7 @@ export class IdentityUtilsService {
   // signature + per-item digests, no device/presentation context).
   async verifyMdoc(
     mdoc: string,
-  ): Promise<{ verified: boolean; claims?: Record<string, any>; docType?: string; error?: string }> {
+  ): Promise<{ verified: boolean; claims?: Record<string, any>; docType?: string; issuer?: string; error?: string }> {
     try {
       const res: AxiosResponse = await this.httpService.axiosRef.post(
         `${this.identityBaseUrl}/utils/verify-mdoc`,

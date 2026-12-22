@@ -18,6 +18,7 @@ import * as jose from 'jose';
 
 const ES256 = 'ES256';
 const SD_ALG = 'sha-256';
+const SD_JWT_RESERVED_CLAIMS = new Set(['iss', 'cnf', 'status', '_sd', '_sd_alg', '...']);
 
 export interface SdJwtVerifyResult {
   verified: boolean;
@@ -178,7 +179,15 @@ export class JwtSignerService {
       // nothing and only widens the algorithm-confusion attack surface.
       const key = await jose.importJWK(vm.publicKeyJwk, ES256);
       const { payload } = await jose.compactVerify(token, key);
-      return { verified: true, payload: JSON.parse(new TextDecoder().decode(payload)) };
+      const claims = JSON.parse(new TextDecoder().decode(payload));
+      const named = (v: any) => v?.id ?? v;
+      const issuers = [claims.iss, named(claims.vc?.issuer), named(claims.issuer)].filter((v) => v !== undefined);
+      if (!signerDID && !claims.iss) return { verified: false, error: 'Token has no iss claim' };
+      const mismatch = issuers.find((v) => v !== did);
+      if (mismatch !== undefined) {
+        return { verified: false, error: `Token issuer '${mismatch}' does not match signing DID '${did}'` };
+      }
+      return { verified: true, payload: claims };
     } catch (err) {
       return { verified: false, error: `${err}` };
     }
@@ -257,6 +266,9 @@ export class JwtSignerService {
         const [, name, value] = JSON.parse(
           new TextDecoder().decode(jose.base64url.decode(disclosure)),
         );
+        if (SD_JWT_RESERVED_CLAIMS.has(name) || Object.prototype.hasOwnProperty.call(payload, name)) {
+          return { verified: false, error: `Disclosure cannot set reserved or signed claim '${name}'` };
+        }
         claims[name] = value;
       }
 

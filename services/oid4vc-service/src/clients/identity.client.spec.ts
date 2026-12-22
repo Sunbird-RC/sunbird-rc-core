@@ -127,6 +127,23 @@ describe('IdentityClient', () => {
     });
   });
 
+  describe('verifyMdocIssuer', () => {
+    it('POSTs {certificate} and returns res.data on success', async () => {
+      http.axiosRef.post.mockResolvedValue({ data: { verified: true, issuer: 'did:rcw:issuer-1' } });
+      const result = await client.verifyMdocIssuer('Y2VydA==');
+      expect(http.axiosRef.post).toHaveBeenCalledWith('http://identity.example/utils/verify-mdoc-issuer', {
+        certificate: 'Y2VydA==',
+      });
+      expect(result).toEqual({ verified: true, issuer: 'did:rcw:issuer-1' });
+    });
+
+    it('returns {verified:false, error} on rejection instead of throwing', async () => {
+      http.axiosRef.post.mockRejectedValue(new Error('boom'));
+      const result = await client.verifyMdocIssuer('Y2VydA==');
+      expect(result).toEqual({ verified: false, error: 'Error verifying mdoc issuer' });
+    });
+  });
+
   describe('getJwks', () => {
     it('GETs the jwks well-known URL and returns res.data', async () => {
       http.axiosRef.get.mockResolvedValue({ data: { keys: [] } });
