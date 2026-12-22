@@ -71,6 +71,10 @@ export default class VcService {
   }
 
   async sign(signerDID: string, toSign: object, ctx: SignContext = {}) {
+    // Anything else reaches the database lookup as a query object (or null) and fails there as a 500.
+    if (typeof signerDID !== 'string' || signerDID === '') {
+      throw new BadRequestException('DID must be the signer DID, a non-empty string');
+    }
     let did: Identity;
     try {
       did = await this.primsa.identity.findUnique({
@@ -126,6 +130,12 @@ export default class VcService {
       });
     } catch (err) {
       if (err instanceof HttpException) throw err;
+      // JSON-LD rejects the document itself (undefined term, protected term redefinition, bad or
+      // unreachable @context): the caller sent something that cannot be signed.
+      if (typeof err?.name === 'string' && err.name.startsWith('jsonld.')) {
+        Logger.warn(`Rejected a document that cannot be signed: ${err.message}`);
+        throw new BadRequestException(`The document cannot be signed: ${err.message}`);
+      }
       Logger.error('Error signing the document:', err);
       throw new InternalServerErrorException(`Error signing the document`);
     }

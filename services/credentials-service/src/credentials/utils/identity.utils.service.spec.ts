@@ -1,4 +1,4 @@
-import { InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { HttpException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { IdentityUtilsService } from './identity.utils.service';
 
 describe('IdentityUtilsService', () => {
@@ -27,6 +27,19 @@ describe('IdentityUtilsService', () => {
     it('throws InternalServerErrorException on HTTP error', async () => {
       axiosRef.post.mockRejectedValue(new Error('network'));
       await expect(service.signVC({} as any, 'did:rcw:issuer')).rejects.toThrow('Error signing VC');
+    });
+
+    it('keeps a 4xx from identity-service, with its message', async () => {
+      axiosRef.post.mockRejectedValue({ response: { status: 400, data: { message: 'The document cannot be signed: undefined term' } } });
+      const err: any = await service.signVC({} as any, 'did:rcw:issuer').catch((e) => e);
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(400);
+      expect(err.message).toBe('The document cannot be signed: undefined term');
+    });
+
+    it('still throws a 500 when identity-service itself fails (5xx)', async () => {
+      axiosRef.post.mockRejectedValue({ response: { status: 503, data: { message: 'unavailable' } } });
+      await expect(service.signVC({} as any, 'did:rcw:issuer')).rejects.toThrow(InternalServerErrorException);
     });
   });
 

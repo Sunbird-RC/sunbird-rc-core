@@ -3,7 +3,7 @@
 Everything listed here is a known gap in the release gates in [README.md](README.md).
 Each entry says what is not covered, why, and what removes it. Remove the entry when it's resolved.
 
-Last reviewed: 2026-12-16.
+Last reviewed: 2026-12-22.
 
 ## Security
 
@@ -47,25 +47,32 @@ the package, installed and fixed versions, affected images, the reason, the owne
 
 ## W3C VC suites
 
-Results of `scripts/conformance/run-w3c.sh` on 2026-12-16, with identical per-test results in every
-run so far (local runs on Apple Silicon under amd64 emulation, and CI): VC Data Model 2.0
-29 of 59 pass, EdDSA (`eddsa-rdfc-2022`) 40 of 43, ECDSA (`ecdsa-rdfc-2019`) 48 of 52 (1 pending),
+Results of `scripts/conformance/run-w3c.sh` on 2026-12-22 (a local run on Apple Silicon under amd64
+emulation; CI not re-run since the fixes below): VC Data Model 2.0
+28 of 59 pass, EdDSA (`eddsa-rdfc-2022`) 40 of 43, ECDSA (`ecdsa-rdfc-2019`) 48 of 52 (1 pending),
 Bitstring Status List 19 of 27 (0 fail, 8 pending). RC issues credentials with both cryptosuites that
 pass the suites' issuer checks, verifies its own credentials, and with the status list on publishes
 status list credentials that pass the Bitstring Status List data model checks.
+
+Every failing test below is a missing feature. None fails because RC returns a server error: the
+adapter saw no 5xx in the run (`adapter-status.csv`). The earlier gaps where RC answered 500 are
+fixed: an `issuer` given as an object, a credential subject without an `id`, an array of subjects,
+and a JSON-LD error (undefined term, protected term redefinition) are now handled, and a bad
+request returns 4xx. The VC Data Model 2.0 pass count went from 29 to 28 because the 500s used to
+make six negative tests pass: RC now signs those credentials and the tests show that it doesn't
+validate them.
 
 | Gap | Why | Resolution |
 |---|---|---|
 | RC can't verify the suites' own credentials. Most verifier tests that expect a rejection pass only for this reason, so their passes don't show what RC checks | The suites sign their test credentials with `did:key` issuers. credentials-service resolves issuer DIDs through identity-service, which has no `did:key` method (`DID did:key:… not found`) | Not ticketed yet (SBCOSS-1209 covers `did:web`, not `did:key`) |
 | The suites' verification method checks fail (EdDSA 1, ECDSA 2) | The suites read the issuer's verification method by decoding the DID as `did:key`; RC issues `did:rcw` DIDs. The EdDSA error names `7231`, the start of the RC DID's UUID | Same as above. Alternatively the suites could resolve DIDs over the VC-API, which they don't do today |
 | EdDSA verifier: credentials with `proof.previousProof` or several proofs (2) | Signed by the suites with `did:key`, as above | Same as above |
-| ECDSA verifier: the "Verify Proof" algorithm test (1) | The suite got no result from the verifier. Not investigated yet | Investigate after `did:key` is supported |
+| ECDSA verifier: the "Verify Proof" algorithm test (1) | The suite sends a fixed test vector with `issuer: "https://vc.example/…"` and `proof.verificationMethod: "did:key:zDna…"` and expects a successful result. RC resolves the DID from `issuer` only, through identity-service, and looks for `proof.verificationMethod` in that DID document, so it can't verify the vector. Supporting `did:key` is not enough: RC would also have to resolve the key from `proof.verificationMethod` | Same as above, plus resolving the key from `proof.verificationMethod` |
 | Presentations: every presentation is rejected (VC Data Model 2.0: 9 tests) | `verifyPresentation` accepts only `Ed25519Signature2020` and `JsonWebSignature2020` presentation proofs (credentials-service `credentials.service.ts:546-550`). The suites send `DataIntegrityProof` presentations, and some unsigned ones | Add `DataIntegrityProof` presentation verification. Not ticketed yet |
-| Issuing rejects valid VC 2.0 credentials (VC Data Model 2.0: 5 tests) | An `issuer` object with `name` or `description`, several `credentialSubject`s, and `relatedResource` make identity-service's JSON-LD signing fail (safe mode validation, protected term redefinition), and credentials-service returns 500. A `credentialSubject` without an `id` also returns 500 (`subjectId` is required when the credential is stored) | Not ticketed yet |
 | Bitstring Status List: the suite doesn't test revocation or suspension | It never changes a status and has no negative verifier tests (`// TODO add verifier tests`), so passing shows that the status entry and list are well formed, not that RC refuses a revoked or suspended credential | RC's own tests must cover revoke or suspend, then verify |
-| Bitstring Status List: the malformed status entry test passes for an unrelated reason | The suite sends the entry as `statusEntry`, which isn't a term in the VC 2.0 context, so JSON-LD signing fails (safe mode) and RC returns 500. RC doesn't check the entry itself | None needed for the suite. Undefined terms returning 500 instead of 400 is part of the issuing gaps above |
+| Bitstring Status List: the malformed status entry test passes for an unrelated reason | The suite sends the entry as `statusEntry`, which isn't a term in the VC 2.0 context, so JSON-LD signing fails (safe mode) and RC answers 400. RC doesn't check the entry itself | None needed for the suite |
 | Bitstring Status List: 8 pending tests | They check optional features RC doesn't use (`statusSize`, `statusMessage`, `statusReference`, a list credential `id`), so the suite skips them | None needed |
-| Issuing accepts invalid credentials (VC Data Model 2.0: 16 tests) | credentials-service doesn't check the VC 2.0 data model before signing: a missing `VerifiableCredential` type or base `@context`, a `null` `id`, `validFrom` or `validUntil` that aren't date-time stamps, and `credentialStatus`, `credentialSchema`, `evidence`, `termsOfUse` or `refreshService` without a `type` are all issued | Not ticketed yet |
+| Issuing accepts invalid credentials (VC Data Model 2.0: 22 tests) | credentials-service doesn't check the VC 2.0 data model before signing: a missing `VerifiableCredential` type or base `@context`, a `null` `id`, an empty `credentialSubject`, `validFrom` or `validUntil` that aren't date-time stamps, `relatedResource` entries that are strings, have no `id`, repeat an `id`, have no digest or have a wrong digest, and `credentialStatus`, `credentialSchema`, `evidence`, `termsOfUse` or `refreshService` without a `type` are all issued. Six of these tests (the empty subject and the five `relatedResource` ones) used to pass only because RC answered 500 for those credentials | Not ticketed yet |
 
 ## Unsupported scenarios
 

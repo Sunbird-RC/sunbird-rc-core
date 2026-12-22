@@ -63,6 +63,21 @@ describe('SchemaUtilsSerivce', () => {
       expect(result.errors).toBeFalsy();
     });
 
+    it('validates each subject of an array, and fails when one does not match', async () => {
+      const schema = { type: 'object', properties: { grade: { type: 'string' } }, required: ['grade'] };
+      const ok = await service.verifyCredentialSubject({ credentialSubject: [{ grade: 'A' }, { grade: 'B' }] }, schema);
+      expect(ok.valid).toBe(true);
+      const bad = await service.verifyCredentialSubject({ credentialSubject: [{ grade: 'A' }, { id: 'did:test:2' }] }, schema);
+      expect(bad.valid).toBe(false);
+      expect(bad.errors.length).toBeGreaterThan(0);
+    });
+
+    it('rejects an empty subject array', async () => {
+      const schema = { type: 'object', properties: {}, required: [] };
+      const result = await service.verifyCredentialSubject({ credentialSubject: [] }, schema);
+      expect(result.valid).toBe(false);
+    });
+
     it('returns valid: false with errors for missing required field', async () => {
       const schema = {
         type: 'object',
