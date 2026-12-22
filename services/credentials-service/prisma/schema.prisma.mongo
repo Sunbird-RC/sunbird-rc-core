@@ -26,7 +26,7 @@ model VerifiableCredentials {
   expirationDate    String
   credential_schema String
   subject           Json
-  subjectId         String
+  subjectId         String?
   unsigned          Json?
   signed            Json?
   proof             Json?

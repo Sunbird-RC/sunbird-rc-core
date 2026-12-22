@@ -37,6 +37,11 @@ describe('IdentityUtilsService', () => {
       expect(err.message).toBe('The document cannot be signed: undefined term');
     });
 
+    it.each([[401], [403]])('turns a %i from identity-service into a 500, it is our own misconfiguration', async (status) => {
+      axiosRef.post.mockRejectedValue({ response: { status, data: { message: 'denied' } } });
+      await expect(service.signVC({} as any, 'did:rcw:issuer')).rejects.toThrow(InternalServerErrorException);
+    });
+
     it('still throws a 500 when identity-service itself fails (5xx)', async () => {
       axiosRef.post.mockRejectedValue({ response: { status: 503, data: { message: 'unavailable' } } });
       await expect(service.signVC({} as any, 'did:rcw:issuer')).rejects.toThrow(InternalServerErrorException);

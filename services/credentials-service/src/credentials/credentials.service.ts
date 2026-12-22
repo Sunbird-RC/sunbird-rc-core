@@ -921,6 +921,11 @@ export class CredentialsService implements OnModuleInit {
     if (typeof issuerRef !== 'string' || issuerRef === '') {
       throw new BadRequestException('credential.issuer must be the issuer DID, or an object with an id');
     }
+    const format: CredentialFormat = issueRequest.format || 'ldp_vc';
+    // Only ldp_vc carries a list of subjects. SD-JWT VC and mdoc would turn it into claims named "0", "1".
+    if (format !== 'ldp_vc' && Array.isArray(credInReq.credentialSubject)) {
+      throw new BadRequestException(`credentialSubject must be a single object for the ${format} format`);
+    }
     // VC 2.0 credentials (@context includes https://www.w3.org/ns/credentials/v2)
     // use validFrom/validUntil instead of issuanceDate/expirationDate.
     const isV2Context = [].concat(credInReq['@context'] || []).includes(
@@ -964,7 +969,6 @@ export class CredentialsService implements OnModuleInit {
       throw new InternalServerErrorException('Problem creating DID');
     }
 
-    const format: CredentialFormat = issueRequest.format || 'ldp_vc';
     const issuerId = (credInReq.issuer as any)?.id || (credInReq.issuer as string);
 
     // Optionally reserve a status-list index and embed credentialStatus

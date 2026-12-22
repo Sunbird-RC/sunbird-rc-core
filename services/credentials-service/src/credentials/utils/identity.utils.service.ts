@@ -47,10 +47,11 @@ export class IdentityUtilsService {
         );
         return signedVCResponse.data as W3CCredential;
     } catch (err) {
-      // identity-service refusing the request (bad document, unknown or unauthorised signer) is the
-      // caller's problem: keep its status. Anything else is a failure of ours.
+      // identity-service refusing the document (400) or not knowing the signer (404) is the caller's
+      // problem: keep its status. Anything else, including 401 and 403 (our own service token or
+      // key authority), is a failure of ours.
       const status = err?.response?.status;
-      if (status >= 400 && status < 500) {
+      if (status === 400 || status === 404) {
         const message = err.response.data?.message;
         this.logger.warn(`identity-service refused to sign (${status}): ${JSON.stringify(message)}`);
         throw new HttpException(message ?? 'Error signing VC', status);

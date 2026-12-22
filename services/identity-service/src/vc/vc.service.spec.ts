@@ -93,6 +93,12 @@ describe('VcService', () => {
     await expect(service.sign(didDoc.id, strict)).rejects.toThrow(BadRequestException);
   });
 
+  it('a context that cannot be loaded is a 500, not a 400', async () => {
+    const err = Object.assign(new Error('network down'), { name: 'jsonld.LoadDocumentError' });
+    jest.spyOn(t.signing, 'sign').mockRejectedValueOnce(err);
+    await expect(service.sign(didDoc.id, signPayload)).rejects.toThrow(InternalServerErrorException);
+  });
+
   it.each([[undefined], [null], [''], [{ id: 'did:x', name: 'obj' }], [42]])('a signer DID of %p is a 400, not a database error', async (did) => {
     await expect(service.sign(did as any, signPayload)).rejects.toThrow(BadRequestException);
   });

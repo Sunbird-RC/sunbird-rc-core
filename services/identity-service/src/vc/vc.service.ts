@@ -130,9 +130,10 @@ export default class VcService {
       });
     } catch (err) {
       if (err instanceof HttpException) throw err;
-      // JSON-LD rejects the document itself (undefined term, protected term redefinition, bad or
-      // unreachable @context): the caller sent something that cannot be signed.
-      if (typeof err?.name === 'string' && err.name.startsWith('jsonld.')) {
+      // JSON-LD rejects the document itself (undefined term, protected term redefinition, bad
+      // @context): the caller sent something that cannot be signed. Failing to load a context
+      // (jsonld.LoadDocumentError, jsonld.InvalidUrl) can be our own network problem, so it stays a 500.
+      if (err?.name === 'jsonld.SyntaxError' || err?.name === 'jsonld.ValidationError') {
         Logger.warn(`Rejected a document that cannot be signed: ${err.message}`);
         throw new BadRequestException(`The document cannot be signed: ${err.message}`);
       }

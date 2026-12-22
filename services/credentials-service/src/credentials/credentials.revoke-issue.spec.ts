@@ -299,6 +299,15 @@ describe('CredentialsService.issueCredential', () => {
       expect(prisma.verifiableCredentials.create.mock.calls[0][0].data.subjectId).toBe(expected);
     });
 
+    it.each([['dc+sd-jwt'], ['mso_mdoc'], ['jwt_vc_json']])('a list of subjects is a 400 for %s and nothing is signed', async (format) => {
+      const { service, formatService } = build();
+      const req: any = request();
+      req.format = format;
+      req.credential.credentialSubject = [{ id: 'did:s1' }, { id: 'did:s2' }];
+      await expect(service.issueCredential(req)).rejects.toThrow(BadRequestException);
+      expect(formatService.signInFormat).not.toHaveBeenCalled();
+    });
+
     it.each([[undefined], [null], [''], [{}], [{ name: 'no id' }], [42]])('an issuer of %p is a 400 and nothing is signed', async (issuer) => {
       const { service, formatService } = build();
       const req = request();
