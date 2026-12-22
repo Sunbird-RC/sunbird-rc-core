@@ -1,0 +1,84 @@
+# Report-only conformance jobs (docs/conformance/README.md):
+# - OIDF OID4VCI issuer metadata test (scripts/conformance/run-oid4vci.sh); known failures are in
+#   scripts/conformance/oid4vci-expected-failures.json.
+# - W3C VC Data Model 2.0, EdDSA, ECDSA and Bitstring Status List suites (scripts/conformance/run-w3c.sh).
+
+name: Conformance tests
+
+on:
+  pull_request:
+    branches: [ main, 'v*', 'release-*' ]
+    paths:
+      - 'services/oid4vc-service/**'
+      - 'services/credential-schema/**'
+      - 'services/identity-service/**'
+      - 'services/credentials-service/**'
+      - 'scripts/conformance/**'
+      - '.github/workflows/conformance.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  oid4vci-issuer-metadata:
+    name: OID4VCI issuer metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the conformance test
+        env:
+          RESULTS_DIR: ${{ runner.temp }}/oidf-results
+        run: scripts/conformance/run-oid4vci.sh
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oidf-oid4vci-results
+          path: ${{ runner.temp }}/oidf-results
+          if-no-files-found: ignore
+
+  w3c-vc-suites:
+    name: W3C VC suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      # The adapter decides what the suites see as issued, verified or rejected.
+      - name: Test the VC-API adapter
+        run: node --test scripts/conformance/w3c-vc-api-adapter.test.mjs
+
+      - name: Run the W3C suites
+        env:
+          RESULTS_DIR: ${{ runner.temp }}/w3c-results
+        run: scripts/conformance/run-w3c.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          f="${{ runner.temp }}/w3c-results/summary.csv"
+          [ -f "$f" ] || exit 0
+          { echo "### W3C suites (report-only)"; echo; echo "| Suite | Passed | Failed | Pending |"; echo "|---|---|---|---|"
+            tail -n +2 "$f" | while IFS=, read -r s p fl pe; do echo "| $s | $p | $fl | $pe |"; done; } >> "$GITHUB_STEP_SUMMARY"
+          a="${{ runner.temp }}/w3c-results/adapter-status.csv"
+          [ -f "$a" ] || exit 0
+          { echo; echo "Adapter responses by status. Any HTTP error counts as a rejection in the suites, so 5xx can make a negative test pass."
+            echo; echo "| Request | Status | Count |"; echo "|---|---|---|"
+            tail -n +2 "$a" | while IFS=, read -r r st n; do echo "| \`$r\` | $st | $n |"; done; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: w3c-suite-results
+          path: ${{ runner.temp }}/w3c-results
+          if-no-files-found: warn

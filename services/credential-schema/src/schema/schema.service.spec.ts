@@ -83,6 +83,17 @@ describe('SchemaService', () => {
     }
   });
 
+  it('reports why a schema fails validation, not [object Object]', async () => {
+    const payload = generateCredentialSchemaTestBody();
+    delete payload.schema.schema.description;
+    delete payload.schema.schema.additionalProperties;
+    const err = await service.createCredentialSchema(payload).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).not.toContain('[object Object]');
+    expect(err.message).toContain("/schema must have required property 'description'");
+    expect(err.message).toContain("/schema must have required property 'additionalProperties'");
+  });
+
   it('should try adding a schema without a version', async () => {
     const didBody = generateTestDIDBody();
     const did = await utilsService.generateDID(didBody);

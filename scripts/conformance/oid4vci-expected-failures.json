@@ -1,0 +1,47 @@
+[
+  {
+    "test-name": "oid4vci-1_0-issuer-metadata-test",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "*",
+    "condition": "VCIEnsureHttpsUrlsMetadata",
+    "expected-result": "failure",
+    "comment": "The local stack runs RC over http (PUBLIC_URL=http://oid4vc-service:3400) so the suite can reach it on the compose network. Passes against https deployments (seen on sandbox-rc.sunbird.org)."
+  },
+  {
+    "test-name": "oid4vci-1_0-issuer-metadata-test",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "*",
+    "condition": "VCIValidateAuthorizationServersAreHttps",
+    "expected-result": "failure",
+    "comment": "The local stack runs RC over http (PUBLIC_URL=http://oid4vc-service:3400) so the suite can reach it on the compose network. Passes against https deployments (seen on sandbox-rc.sunbird.org)."
+  },
+  {
+    "test-name": "oid4vci-1_0-issuer-metadata-test",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "*",
+    "condition": "VCIValidateCredentialIssuerUri",
+    "expected-result": "failure",
+    "comment": "The local stack runs RC over http (PUBLIC_URL=http://oid4vc-service:3400) so the suite can reach it on the compose network. Passes against https deployments (seen on sandbox-rc.sunbird.org)."
+  },
+  {
+    "test-name": "oid4vci-1_0-issuer-metadata-test",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "*",
+    "condition": "CheckDiscEndpointAllEndpointsAreHttps",
+    "expected-result": "failure",
+    "comment": "The local stack runs RC over http (PUBLIC_URL=http://oid4vc-service:3400) so the suite can reach it on the compose network. Checks the token endpoint in the AS metadata; not yet seen against an https deployment (sandbox-rc.sunbird.org runs v2.1.0, which predates #398, so its AS metadata fetch fails before this check runs)."
+  },
+  {
+    "test-name": "oid4vci-1_0-issuer-metadata-test",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "*",
+    "condition": "CheckForUnexpectedParametersInCredentialIssuerMetadata",
+    "expected-result": "warning",
+    "comment": "_schema is RC-specific; it's the only property flagged."
+  }
+]
