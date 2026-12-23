@@ -20,6 +20,7 @@ import dev.sunbirdrc.registry.config.GenericConfiguration;
 import dev.sunbirdrc.registry.dao.VertexReader;
 import dev.sunbirdrc.registry.authorization.pojos.UserToken;
 import dev.sunbirdrc.registry.entities.*;
+import dev.sunbirdrc.registry.exception.RecordSavedWithoutCredentialException;
 import dev.sunbirdrc.registry.exception.SignatureException;
 import dev.sunbirdrc.registry.exception.UnAuthorizedException;
 import dev.sunbirdrc.registry.exception.UnreachableException;
@@ -224,9 +225,38 @@ public class RegistryHelper {
     }
 
     public String inviteEntity(JsonNode inputJson, String userId, boolean checkAsync) throws Exception {
-        String entityId = addEntityHandler(inputJson, userId, !requiredValidationEnabledForInvite, !signatureEnabledForInvite, checkAsync);
+        String entityId;
+        try {
+            entityId = addEntityHandler(inputJson, userId, !requiredValidationEnabledForInvite, !signatureEnabledForInvite, checkAsync);
+        } catch (Exception e) {
+            // An invite is all or nothing: a record whose credential failed is removed, not kept unsigned.
+            RecordSavedWithoutCredentialException unsigned = findUnsignedRecord(e);
+            if (unsigned != null && discardUnsignedInvite(unsigned, userId)) {
+                throw new Exception(unsigned.getCause());
+            }
+            throw e;
+        }
         if(notificationEnabled) notificationHelper.sendNotification(inputJson, INVITE);
         return entityId;
+    }
+
+    private RecordSavedWithoutCredentialException findUnsignedRecord(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof RecordSavedWithoutCredentialException) {
+                return (RecordSavedWithoutCredentialException) cause;
+            }
+        }
+        return null;
+    }
+
+    private boolean discardUnsignedInvite(RecordSavedWithoutCredentialException unsigned, String userId) {
+        try {
+            registryService.discardEntity(unsigned.getShard(), unsigned.getEntityType(), userId, unsigned.getEntityId());
+            return true;
+        } catch (Exception e) {
+            logger.error("Invite {} {} has no credential and could not be removed", unsigned.getEntityType(), unsigned.getEntityId(), e);
+            return false;
+        }
     }
 
     private String addEntityWithoutValidation(JsonNode inputJson, String userId, String entityName, boolean checkAsync) throws Exception {

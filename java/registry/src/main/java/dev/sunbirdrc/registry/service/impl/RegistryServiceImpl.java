@@ -17,6 +17,7 @@ import dev.sunbirdrc.registry.dao.*;
 import dev.sunbirdrc.registry.entities.SchemaStatus;
 import dev.sunbirdrc.registry.exception.CustomException;
 import dev.sunbirdrc.registry.exception.RecordNotFoundException;
+import dev.sunbirdrc.registry.exception.RecordSavedWithoutCredentialException;
 import dev.sunbirdrc.registry.exception.SignatureException;
 import dev.sunbirdrc.registry.exception.UniqueIdentifierException;
 import dev.sunbirdrc.registry.helper.SignatureHelper;
@@ -151,6 +152,15 @@ public class RegistryServiceImpl implements RegistryService {
      */
     @Override
     public Vertex deleteEntityById(Shard shard, String entityName, String userId, String uuid) throws Exception {
+        return deleteEntityById(shard, entityName, userId, uuid, isHardDeleteEnabled);
+    }
+
+    @Override
+    public void discardEntity(Shard shard, String entityType, String userId, String entityId) throws Exception {
+        deleteEntityById(shard, entityType, userId, entityId, true);
+    }
+
+    private Vertex deleteEntityById(Shard shard, String entityName, String userId, String uuid, boolean hardDelete) throws Exception {
         DatabaseProvider databaseProvider = shard.getDatabaseProvider();
         IRegistryDao registryDao = new RegistryDaoImpl(databaseProvider, definitionsManager, uuidPropertyName, expandReferenceObj);
         try (OSGraph osGraph = databaseProvider.getOSGraph()) {
@@ -166,9 +176,9 @@ public class RegistryServiceImpl implements RegistryService {
                 if (!StringUtils.isEmpty(index) && index.equals(Schema)) {
                     schemaService.deleteSchemaIfExists(vertex);
                 }
-                if (isHardDeleteEnabled || !(vertex.property(Constants.STATUS_KEYWORD).isPresent()
+                if (hardDelete || !(vertex.property(Constants.STATUS_KEYWORD).isPresent()
                         && vertex.property(Constants.STATUS_KEYWORD).value().equals(Constants.STATUS_INACTIVE))) {
-                    if (isHardDeleteEnabled) {
+                    if (hardDelete) {
                         registryDao.hardDeleteEntity(vertex);
                     } else {
                         registryDao.deleteEntity(vertex);
@@ -230,9 +240,14 @@ public class RegistryServiceImpl implements RegistryService {
 
         systemFieldsHelper.ensureCreateAuditFields(vertexLabel, rootNode.get(vertexLabel), userId);
 
-        if (!skipSignature) {
+        // The credential template can use the osid, which the write assigns. A committed record is signed after
+        // its commit, with no transaction open (signing searches the registry, which ends the thread's open
+        // transaction), from a plaintext copy when encryption is on.
+        boolean signAfterWrite = !skipSignature && persistenceEnabled && commitEnabled;
+        if (!skipSignature && !signAfterWrite) {
             generateCredentials(rootNode, null, vertexLabel);
         }
+        JsonNode signingNode = signAfterWrite && encryptionEnabled ? rootNode.deepCopy() : rootNode;
         if (encryptionEnabled) {
             rootNode = encryptionHelper.getEncryptedJson(rootNode);
         }
@@ -240,6 +255,7 @@ public class RegistryServiceImpl implements RegistryService {
             schemaService.validateNewSchema(rootNode);
         }
 
+        RecordSavedWithoutCredentialException unsigned = null;
         if (persistenceEnabled) {
             DatabaseProvider dbProvider = shard.getDatabaseProvider();
             IRegistryDao registryDao = new RegistryDaoImpl(dbProvider, definitionsManager, uuidPropertyName, expandReferenceObj);
@@ -257,6 +273,15 @@ public class RegistryServiceImpl implements RegistryService {
             } finally {
                 if (tx != null) {
                     tx.close();
+                }
+            }
+            if (signAfterWrite) {
+                try {
+                    signSavedEntity(dbProvider, vertexLabel, entityId, signingNode, rootNode);
+                } catch (Exception e) {
+                    String recordId = new RecordIdentifier(shard.getShardLabel(), entityId).toString();
+                    logger.error("{} {} was saved without a credential", vertexLabel, recordId, e);
+                    unsigned = new RecordSavedWithoutCredentialException(shard, vertexLabel, entityId, recordId, e);
                 }
             }
             // Add indices: executes only once.
@@ -287,9 +312,70 @@ public class RegistryServiceImpl implements RegistryService {
         if (vertexLabel.equals(Schema)) {
             schemaService.addSchema(rootNode);
         }
+        if (unsigned != null) {
+            throw unsigned;
+        }
         return entityId;
     }
 
+
+    /**
+     * Signs a record that is already committed, so the credential sees its osid, and links the credential to the
+     * record. Signing runs with no transaction open; the link is written in its own short transaction. When the
+     * link cannot be written the credential is revoked, so none is left that belongs to no record.
+     *
+     * @param signingNode the plaintext record to sign; the same object as storedNode when encryption is off
+     * @param storedNode  the node that was written; receives the credential, for the ES document, audit and event
+     */
+    private void signSavedEntity(DatabaseProvider dbProvider, String vertexLabel, String entityId,
+                                 JsonNode signingNode, JsonNode storedNode) throws Exception {
+        ObjectNode signingEntity = (ObjectNode) signingNode.get(vertexLabel);
+        signingEntity.put(uuidPropertyName, entityId);
+        generateCredentials(signingNode, null, vertexLabel);
+
+        String signatureProvider = GenericConfiguration.getSignatureProvider();
+        if (!OSSystemFields.credentials.hasCredential(signatureProvider, signingEntity)) {
+            return;
+        }
+        String property = OSSystemFields.credentials.getCredentialPropertyName(signatureProvider);
+        JsonNode credential = OSSystemFields.credentials.getCredential(signatureProvider, signingEntity);
+        ObjectNode storedEntity = (ObjectNode) storedNode.get(vertexLabel);
+        try {
+            linkCredential(dbProvider, vertexLabel, entityId, property, credential);
+        } catch (Exception e) {
+            signingEntity.remove(property);
+            storedEntity.remove(property);
+            try {
+                signatureHelper.revoke(vertexLabel, null, credential.asText());
+            } catch (Exception revokeFailure) {
+                logger.error("Credential {} of {} {} is linked to no record and could not be revoked",
+                        credential.asText(), vertexLabel, entityId, revokeFailure);
+            }
+            throw e;
+        }
+        storedEntity.set(property, credential);
+    }
+
+    private void linkCredential(DatabaseProvider dbProvider, String vertexLabel, String entityId,
+                                String property, JsonNode credential) throws Exception {
+        try (OSGraph osGraph = dbProvider.getOSGraph()) {
+            Graph graph = osGraph.getGraphStore();
+            Transaction tx = dbProvider.startTransaction(graph);
+            try {
+                VertexReader vertexReader = new VertexReader(dbProvider, graph, ReadConfiguratorFactory.getOne(false), uuidPropertyName, definitionsManager, expandReferenceObj);
+                Vertex rootVertex = vertexReader.getVertex(vertexLabel, entityId);
+                if (rootVertex == null) {
+                    throw new RecordNotFoundException(INVALID_ID_MESSAGE);
+                }
+                rootVertex.property(property, ValueType.getValue(credential));
+                dbProvider.commitTransaction(graph, tx);
+            } finally {
+                if (tx != null) {
+                    tx.close();
+                }
+            }
+        }
+    }
 
     private void generateCredentials(JsonNode rootNode, JsonNode inputNode, String vertexLabel) throws SignatureException.UnreachableException, SignatureException.CreationException {
         Object credentialTemplate = definitionsManager.getCredentialTemplate(vertexLabel);

@@ -46,7 +46,8 @@ public enum OSSystemFields {
       }
     },
     credentials {
-        private String getCredentialPropertyName(String signatureProvider) {
+        @Override
+        public String getCredentialPropertyName(String signatureProvider) {
             String signatureProperty = _osSignedData.name();
             if(Objects.equals(signatureProvider, "dev.sunbirdrc.registry.service.impl.SignatureV2ServiceImpl")) {
                 signatureProperty = _osCredentialId.name();
@@ -76,7 +77,8 @@ public enum OSSystemFields {
         }
     },
     attestation {
-        private String getCredentialPropertyName(String signatureProvider) {
+        @Override
+        public String getCredentialPropertyName(String signatureProvider) {
             String signatureProperty = _osAttestedData.name();
             if(Objects.equals(signatureProvider, "dev.sunbirdrc.registry.service.impl.SignatureV2ServiceImpl")) {
                 signatureProperty = _osAttestedData.name();
@@ -125,6 +127,8 @@ public enum OSSystemFields {
         }
         return null;
     }
+
+    public String getCredentialPropertyName(String signatureProvider) { return null; }
 
     public void setCredential(String signatureProvider, JsonNode node, Object signedCredential){};
 

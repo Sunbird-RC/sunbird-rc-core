@@ -54,6 +54,9 @@ import java.util.*;
 import static dev.sunbirdrc.registry.Constants.*;
 import static dev.sunbirdrc.registry.middleware.util.Constants.ENTITY_LIST;
 import static dev.sunbirdrc.registry.middleware.util.Constants.FILTERS;
+import dev.sunbirdrc.registry.exception.RecordSavedWithoutCredentialException;
+import dev.sunbirdrc.registry.exception.SignatureException;
+
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -349,6 +352,48 @@ public class RegistryHelperTest {
 		Mockito.verify(registryService).addEntity(shardCapture.capture(), userIdCapture.capture(), inputJsonCapture.capture(), anyBoolean());
 		assertEquals("{\"Institute\":{\"email\":\"gecasu.ihises@tovinit.com\",\"instituteName\":\"gecasu\",\"osOwner\":[\"" + testUserId + "\"]}}", inputJsonCapture.getValue().toString());
 		verify(notificationHelper, times(1)).sendNotification(any(), any());
+	}
+
+	private RecordSavedWithoutCredentialException savedInviteWithoutCredential(Shard shard) {
+		return new RecordSavedWithoutCredentialException(shard, "Institute", "invite-osid", "1-invite-osid",
+				new SignatureException.CreationException("signing failed"));
+	}
+
+	@Test
+	public void shouldRemoveInviteAndReportTheSigningFailureWhenItsCredentialFails() throws Exception {
+		JsonNode inviteJson = new ObjectMapper().readTree("{\"Institute\":{\"email\":\"gecasu.ihises@tovinit.com\",\"instituteName\":\"gecasu\"}}");
+		mockDefinitionManager();
+		Shard shard = new Shard();
+		when(identityManager.createUser(any())).thenReturn("be6d30e9-7c62-4a05-b4c8-ee28364da8e4");
+		when(shardManager.getShard(any())).thenReturn(shard);
+		when(registryService.addEntity(any(), any(), any(), anyBoolean())).thenThrow(savedInviteWithoutCredential(shard));
+
+		try {
+			registryHelper.inviteEntity(inviteJson, "inviter", false);
+			fail("Expected the invite to fail");
+		} catch (Exception e) {
+			assertTrue(e.getCause() instanceof SignatureException.CreationException);
+			verify(registryService).discardEntity(shard, "Institute", "inviter", "invite-osid");
+			verify(notificationHelper, never()).sendNotification(any(), any());
+		}
+	}
+
+	@Test
+	public void shouldReportSavedInviteWhenItCannotBeRemoved() throws Exception {
+		JsonNode inviteJson = new ObjectMapper().readTree("{\"Institute\":{\"email\":\"gecasu.ihises@tovinit.com\",\"instituteName\":\"gecasu\"}}");
+		mockDefinitionManager();
+		Shard shard = new Shard();
+		when(identityManager.createUser(any())).thenReturn("be6d30e9-7c62-4a05-b4c8-ee28364da8e4");
+		when(shardManager.getShard(any())).thenReturn(shard);
+		when(registryService.addEntity(any(), any(), any(), anyBoolean())).thenThrow(savedInviteWithoutCredential(shard));
+		doThrow(new RuntimeException("database down")).when(registryService).discardEntity(any(), any(), any(), any());
+
+		try {
+			registryHelper.inviteEntity(inviteJson, "inviter", false);
+			fail("Expected the invite to fail");
+		} catch (Exception e) {
+			assertTrue(e.getMessage().contains("was saved, but its credential could not be created"));
+		}
 	}
 
 	@Test
