@@ -12,12 +12,17 @@ import dev.sunbirdrc.pojos.ComponentHealthInfo;
 import dev.sunbirdrc.pojos.HealthCheckResponse;
 import dev.sunbirdrc.pojos.HealthIndicator;
 import dev.sunbirdrc.registry.authorization.SchemaAuthFilter;
+import dev.sunbirdrc.registry.config.GenericConfiguration;
 import dev.sunbirdrc.registry.dao.IRegistryDao;
 import dev.sunbirdrc.registry.dao.VertexReader;
 import dev.sunbirdrc.registry.dao.VertexWriter;
 import dev.sunbirdrc.registry.entities.SchemaStatus;
+import dev.sunbirdrc.registry.exception.RecordSavedWithoutCredentialException;
+import dev.sunbirdrc.registry.exception.SignatureException;
+import dev.sunbirdrc.registry.helper.SignatureHelper;
 import dev.sunbirdrc.registry.middleware.util.Constants;
 import dev.sunbirdrc.registry.middleware.util.JSONUtil;
+import dev.sunbirdrc.registry.middleware.util.OSSystemFields;
 import dev.sunbirdrc.registry.model.DBConnectionInfo;
 import dev.sunbirdrc.registry.model.DBConnectionInfoMgr;
 import dev.sunbirdrc.registry.model.event.Event;
@@ -50,7 +55,11 @@ import org.sunbird.akka.core.SunbirdActorFactory;
 
 import java.io.IOException;
 import java.nio.charset.Charset;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static dev.sunbirdrc.registry.Constants.Schema;
@@ -294,6 +303,134 @@ public class RegistryServiceImplTest {
 		assertFalse(output.get("contactDetails").has("email"));
 		assertTrue(output.has("name"));
 		definitionsManager.removeDefinition(JsonNodeFactory.instance.textNode(schema));
+	}
+
+	private DatabaseProvider signingProvider;
+
+	private SignatureHelper prepareSigningOfTrainingCertificate(String schema) {
+		definitionsManager.appendNewDefinition(JsonNodeFactory.instance.textNode(schema));
+		ReflectionTestUtils.setField(registryService, "persistenceEnabled", true);
+		ReflectionTestUtils.setField(registryService, "commitEnabled", true);
+		ReflectionTestUtils.setField(registryService, "uuidPropertyName", "osid");
+		ReflectionTestUtils.setField(registryService, "searchProvider", "dev.sunbirdrc.registry.service.ElasticSearchService");
+		ReflectionTestUtils.setField(registryService, "signatureEnabled", true);
+		SignatureHelper signatureHelper = mock(SignatureHelper.class);
+		ReflectionTestUtils.setField(registryService, "signatureHelper", signatureHelper);
+		signingProvider = spy(mockDatabaseProvider);
+		when(shard.getDatabaseProvider()).thenReturn(signingProvider);
+		return signatureHelper;
+	}
+
+	private long commitsSoFar() {
+		return mockingDetails(signingProvider).getInvocations().stream()
+				.filter(invocation -> invocation.getMethod().getName().equals("commitTransaction")).count();
+	}
+
+	private ObjectNode trainingCertificateInput() throws IOException {
+		ObjectNode inputJson = JsonNodeFactory.instance.objectNode();
+		inputJson.set("TrainingCertificate", objectMapper.readTree("{\"name\": \"Test Person\", \"contact\": \"t@example.org\"}"));
+		return inputJson;
+	}
+
+	@Test
+	public void shouldSignNewEntityAfterItIsWrittenWithItsOsid() throws Exception {
+		String schema = IOUtils.toString(this.getClass().getClassLoader().getResourceAsStream("TrainingCertificateV2.json"), Charset.defaultCharset());
+		SignatureHelper signatureHelper = prepareSigningOfTrainingCertificate(schema);
+		List<String> signedOsids = new ArrayList<>();
+		List<Boolean> writtenWhenSigned = new ArrayList<>();
+		List<Long> commitsWhenSigned = new ArrayList<>();
+		when(signatureHelper.sign(any())).thenAnswer(invocation -> {
+			Map<String, Object> request = invocation.getArgument(0);
+			String osid = ((JsonNode) request.get("data")).path("osid").asText();
+			signedOsids.add(osid);
+			writtenWhenSigned.add(graph.traversal().V().has("osid", osid).hasNext());
+			commitsWhenSigned.add(commitsSoFar());
+			return JsonNodeFactory.instance.objectNode().put("id", "did:credential:1");
+		});
+
+		String osid = registryService.addEntity(shard, "", trainingCertificateInput(), false);
+
+		assertEquals(Collections.singletonList(osid), signedOsids);
+		assertEquals(Collections.singletonList(true), writtenWhenSigned);
+		// The write is committed before signing starts; linking the credential commits once more.
+		assertEquals(Collections.singletonList(1L), commitsWhenSigned);
+		assertEquals(2L, commitsSoFar());
+		String credentialProperty = OSSystemFields.credentials.getCredentialPropertyName(GenericConfiguration.getSignatureProvider());
+		assertTrue(graph.traversal().V().has("osid", osid).next().property(credentialProperty).isPresent());
+		ArgumentCaptor<JsonNode> esNodeCaptor = ArgumentCaptor.forClass(JsonNode.class);
+		verify(registryService, times(1)).callESActors(esNodeCaptor.capture(), any(), any(), any(), any());
+		assertTrue(esNodeCaptor.getValue().get("TrainingCertificate").has(credentialProperty));
+		definitionsManager.removeDefinition(JsonNodeFactory.instance.textNode(schema));
+	}
+
+	@Test
+	public void shouldSignPlaintextOfNewEntityWhenEncryptionIsEnabled() throws Exception {
+		String schema = IOUtils.toString(this.getClass().getClassLoader().getResourceAsStream("TrainingCertificateV2.json"), Charset.defaultCharset());
+		SignatureHelper signatureHelper = prepareSigningOfTrainingCertificate(schema);
+		ReflectionTestUtils.setField(registryService, "encryptionEnabled", true);
+		EncryptionHelper encryptionHelper = mock(EncryptionHelper.class);
+		ReflectionTestUtils.setField(registryService, "encryptionHelper", encryptionHelper);
+		// Like the real helper, changes the node it is given.
+		when(encryptionHelper.getEncryptedJson(any())).thenAnswer(invocation -> {
+			JsonNode node = invocation.getArgument(0);
+			((ObjectNode) node.get("TrainingCertificate")).put("name", "ENCRYPTED");
+			return node;
+		});
+		List<String> signedNames = new ArrayList<>();
+		when(signatureHelper.sign(any())).thenAnswer(invocation -> {
+			Map<String, Object> request = invocation.getArgument(0);
+			signedNames.add(((JsonNode) request.get("data")).path("name").asText());
+			return JsonNodeFactory.instance.objectNode().put("id", "did:credential:1");
+		});
+
+		String osid = registryService.addEntity(shard, "", trainingCertificateInput(), false);
+
+		assertEquals(Collections.singletonList("Test Person"), signedNames);
+		assertEquals("ENCRYPTED", graph.traversal().V().has("osid", osid).next().value("name"));
+		definitionsManager.removeDefinition(JsonNodeFactory.instance.textNode(schema));
+	}
+
+	@Test
+	public void shouldKeepRecordWithoutCredentialAndReportItWhenSigningFails() throws Exception {
+		String schema = IOUtils.toString(this.getClass().getClassLoader().getResourceAsStream("TrainingCertificateV2.json"), Charset.defaultCharset());
+		SignatureHelper signatureHelper = prepareSigningOfTrainingCertificate(schema);
+		when(signatureHelper.sign(any())).thenThrow(new SignatureException.CreationException("signing failed"));
+
+		try {
+			registryService.addEntity(shard, "", trainingCertificateInput(), false);
+			fail("Expected the caller to be told that the record has no credential");
+		} catch (RecordSavedWithoutCredentialException expected) {
+			assertTrue(expected.getCause() instanceof SignatureException.CreationException);
+			assertTrue(expected.getMessage().contains(expected.getEntityId()));
+			Vertex saved = graph.traversal().V().has("osid", expected.getEntityId()).next();
+			String credentialProperty = OSSystemFields.credentials.getCredentialPropertyName(GenericConfiguration.getSignatureProvider());
+			assertFalse(saved.property(credentialProperty).isPresent());
+			// The record is saved, so it is indexed like any other record.
+			verify(registryService, times(1)).callESActors(any(), any(), any(), any(), any());
+		} finally {
+			definitionsManager.removeDefinition(JsonNodeFactory.instance.textNode(schema));
+		}
+	}
+
+	@Test
+	public void shouldRevokeCredentialWhenItCannotBeLinkedToTheRecord() throws Exception {
+		String schema = IOUtils.toString(this.getClass().getClassLoader().getResourceAsStream("TrainingCertificateV2.json"), Charset.defaultCharset());
+		SignatureHelper signatureHelper = prepareSigningOfTrainingCertificate(schema);
+		when(signatureHelper.sign(any())).thenAnswer(invocation -> {
+			Map<String, Object> request = invocation.getArgument(0);
+			// The record vanishes while it is being signed, so the credential has nothing to be linked to.
+			graph.traversal().V().has("osid", ((JsonNode) request.get("data")).path("osid").asText()).drop().iterate();
+			return JsonNodeFactory.instance.objectNode().put("id", "did:credential:1");
+		});
+
+		try {
+			registryService.addEntity(shard, "", trainingCertificateInput(), false);
+			fail("Expected the caller to be told that the record has no credential");
+		} catch (RecordSavedWithoutCredentialException expected) {
+			verify(signatureHelper, times(1)).revoke(eq("TrainingCertificate"), isNull(), anyString());
+		} finally {
+			definitionsManager.removeDefinition(JsonNodeFactory.instance.textNode(schema));
+		}
 	}
 
 	@Test
